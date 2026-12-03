@@ -1,12 +1,15 @@
-// Canvas renderer: the track, the cars, the particles and every screen the player
-// sees. The camera follows the player without rotating, so the circuit stays
-// readable and the screenshots read at a glance when shrunk.
+// 3D chase-cam renderer (three.js, vendored under game/vendor/). The race
+// simulation still lives in 2D world space (x, y, heading) in track.js /
+// cars.js / race.js; this module maps it onto the ground plane (x, 0, y) and
+// draws the night circuit: neon-edged asphalt, a lit city, the lake and the
+// Gull Tunnel, rain when the weather turns. The HUD is DOM (ui.js) — this
+// file only draws the 3D scene.
 
-import { TRACK, pointAt, sectorAt, angleDiff } from './track.js';
-import { TOTAL_LAPS, countdownLights, lapTimeMs, rainInSeconds } from './race.js';
-import { CAR_SPECS, CAR_LEN, CAR_WID } from './cars.js';
+import * as THREE from 'three';
+import { TRACK, pointAt } from './track.js';
+import { buildCarMesh } from './carmodels.js';
+import { CAR_SPECS } from './cars.js';
 
-// Seeded speckles for the grass, fixed so every render looks the same.
 function mulberry32(seed) {
   let a = seed;
   return () => {
@@ -16,706 +19,503 @@ function mulberry32(seed) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
-const rng = mulberry32(20261203);
-const SPECKLES = Array.from({ length: 700 }, () => ({
-  x: TRACK.minX + rng() * (TRACK.maxX - TRACK.minX),
-  y: TRACK.minY + rng() * (TRACK.maxY - TRACK.minY),
-  r: 1 + rng() * 2.2,
-  shade: rng(),
-}));
 
-// Track ribbon, built once: left/right edge polylines from the centreline.
-function buildRibbon() {
-  const left = [];
-  const right = [];
-  for (const p of TRACK.samples) {
+/** A flat quad on the ground (y up), centred at (x, z), rotated by angle
+ * around Y, sized (len along the direction, wid across it). Appends its two
+ * triangles to the position/color arrays. */
+function groundQuad(pos, col, x, z, angle, len, wid, y, r, g, b) {
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  const hl = len / 2;
+  const hw = wid / 2;
+  // Local corners: (+len/2, +wid/2), (+len/2, -wid/2), (-len/2, -wid/2), (-len/2, +wid/2)
+  // in (along, across); world: along -> (cos, sin) in (x, z), across -> (-sin, cos).
+  const corners = [
+    [hl, hw], [hl, -hw], [-hl, -hw], [-hl, hw],
+  ].map(([a, d]) => [x + a * c - d * s, z + a * s + d * c]);
+  const idx = [0, 1, 2, 0, 2, 3];
+  for (const i of idx) {
+    pos.push(corners[i][0], y, corners[i][1]);
+    col.push(r, g, b);
+  }
+}
+
+/** Build the merged vertex-coloured ground detail: centre dashes, kerbs, bridge
+ * planks, the checkered start band, neon edge strips and city lights. One mesh,
+ * one draw call. */
+function buildGroundDetail() {
+  const pos = [];
+  const col = [];
+  const dash = [0.85, 0.87, 0.9];
+  const kerbRed = [0.86, 0.15, 0.15];
+  const kerbWhite = [0.97, 0.98, 0.99];
+  const plank = [0.35, 0.22, 0.08];
+  const neonL = [0.13, 0.83, 0.93];
+  const neonR = [0.96, 0.62, 0.04];
+  const checkW = [0.97, 0.98, 0.99];
+  const checkB = [0.07, 0.09, 0.13];
+  for (let i = 0; i < TRACK.samples.length; i++) {
+    const p = TRACK.samples[i];
     const nx = -Math.sin(p.angle);
     const ny = Math.cos(p.angle);
-    left.push([p.x + nx * TRACK.halfWidth, p.y + ny * TRACK.halfWidth]);
-    right.push([p.x - nx * TRACK.halfWidth, p.y - ny * TRACK.halfWidth]);
+    // Centre dashes, every 6th sample.
+    if (i % 6 === 0) groundQuad(pos, col, p.x, p.y, p.angle, 16, 2.5, 0.12, ...dash);
+    // Neon edges: wide strips just inside each side of the road, so they read
+    // as continuous lines from the chase cam.
+    groundQuad(pos, col, p.x + nx * (TRACK.halfWidth - 3), p.y + ny * (TRACK.halfWidth - 3), p.angle, 8, 5, 0.13, ...neonL);
+    groundQuad(pos, col, p.x - nx * (TRACK.halfWidth - 3), p.y - ny * (TRACK.halfWidth - 3), p.angle, 8, 5, 0.13, ...neonR);
+    // Kerbs on the corners: alternating red/white blocks on the outer edge.
+    if (Math.abs(p.curv) >= 0.055 && i % 2 === 0) {
+      const side = p.curv > 0 ? 1 : -1;
+      groundQuad(pos, col, p.x + nx * side * (TRACK.halfWidth + 6), p.y + ny * side * (TRACK.halfWidth + 6), p.angle, 12, 10, 0.12, ...(Math.floor(i / 2) % 2 === 0 ? kerbRed : kerbWhite));
+    }
   }
-  return { left, right };
-}
-const RIBBON = buildRibbon();
-
-function tracePath(ctx, pts) {
-  ctx.beginPath();
-  ctx.moveTo(pts[0][0], pts[0][1]);
-  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
-  ctx.closePath();
-}
-
-function roundRect(ctx, x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-}
-
-function drawBackground(ctx, view) {
-  // Night circuit: dark ground, a lit city grid, the north lake and south-east sea.
-  ctx.fillStyle = '#0a0f1c';
-  ctx.fillRect(view.x, view.y, view.w, view.h);
-  // City blocks: dark rooftops with tiny lit windows (seeded, so every render matches).
-  for (const b of CITY_BLOCKS) {
-    if (b.x < view.x - 60 || b.x > view.x + view.w + 60 || b.y < view.y - 60 || b.y > view.y + view.h + 60) continue;
-    ctx.fillStyle = '#111827';
-    ctx.fillRect(b.x, b.y, b.w, b.h);
-    ctx.fillStyle = b.lit;
-    for (const win of b.windows) ctx.fillRect(b.x + win[0], b.y + win[1], 3, 3);
-  }
-  // North lake and the south-east sea, dark water with a neon rim.
-  ctx.fillStyle = '#0b1e33';
-  ctx.beginPath(); ctx.ellipse(1050, 120, 620, 150, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.ellipse(2100, 1560, 420, 220, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = 'rgba(34,211,238,0.25)';
-  ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.ellipse(1050, 120, 620, 150, 0, 0, Math.PI * 2); ctx.stroke();
-  ctx.fillStyle = '#c2a15a';
-  ctx.beginPath(); ctx.ellipse(2100, 1560, 380, 180, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = '#0b1e33';
-  ctx.beginPath(); ctx.ellipse(2100, 1560, 340, 150, 0, 0, Math.PI * 2); ctx.fill();
-  for (const sp of SPECKLES) {
-    if (sp.x < view.x - 10 || sp.x > view.x + view.w + 10 || sp.y < view.y - 10 || sp.y > view.y + view.h + 10) continue;
-    ctx.fillStyle = sp.shade > 0.5 ? 'rgba(148,163,184,0.10)' : 'rgba(0,0,0,0.25)';
-    ctx.beginPath(); ctx.arc(sp.x, sp.y, sp.r, 0, Math.PI * 2); ctx.fill();
-  }
-}
-
-// Seeded city blocks with lit windows, fixed so every render looks the same.
-const CITY_BLOCKS = (() => {
-  const r = mulberry32(777);
-  const blocks = [];
-  const litColors = ['rgba(245,158,11,0.8)', 'rgba(34,211,238,0.7)', 'rgba(248,250,252,0.6)'];
-  for (let i = 0; i < 46; i++) {
-    const bw = 60 + r() * 130;
-    const bh = 50 + r() * 110;
-    const bx = TRACK.minX + r() * (TRACK.maxX - TRACK.minX - bw);
-    const by = TRACK.minY + r() * (TRACK.maxY - TRACK.minY - bh);
-    const windows = [];
-    const nw = Math.floor(r() * 6);
-    for (let k = 0; k < nw; k++) windows.push([8 + r() * (bw - 16), 8 + r() * (bh - 16)]);
-    blocks.push({ x: bx, y: by, w: bw, h: bh, lit: litColors[Math.floor(r() * litColors.length)], windows });
-  }
-  return blocks;
-})();
-
-function drawTrack(ctx, nowMs) {
-  // Asphalt ribbon, dark for the night race.
-  tracePath(ctx, RIBBON.left.concat([...RIBBON.right].reverse()));
-  ctx.fillStyle = '#232833';
-  ctx.fill();
-  // Centre dashes.
-  ctx.strokeStyle = 'rgba(255,255,255,0.28)';
-  ctx.lineWidth = 3;
-  ctx.setLineDash([26, 34]);
-  ctx.beginPath();
-  ctx.moveTo(TRACK.samples[0].x, TRACK.samples[0].y);
-  for (const p of TRACK.samples) ctx.lineTo(p.x, p.y);
-  ctx.closePath();
-  ctx.stroke();
-  ctx.setLineDash([]);
-  // Neon edge lines: cyan on the left, amber on the right — the circuit's identity.
-  ctx.save();
-  ctx.shadowBlur = 14;
-  ctx.shadowColor = '#22d3ee';
-  ctx.strokeStyle = '#22d3ee';
-  ctx.lineWidth = 3;
-  tracePath(ctx, RIBBON.left); ctx.stroke();
-  ctx.shadowColor = '#f59e0b';
-  ctx.strokeStyle = '#f59e0b';
-  tracePath(ctx, RIBBON.right); ctx.stroke();
-  ctx.restore();
-  // Kerbs on the corners: alternating red/white blocks along the outer edge.
-  for (let i = 0; i < TRACK.samples.length; i += 2) {
-    const p = TRACK.samples[i];
-    if (Math.abs(p.curv) < 0.055) continue;
-    const side = p.curv > 0 ? 1 : -1;
-    const nx = -Math.sin(p.angle) * side;
-    const ny = Math.cos(p.angle) * side;
-    const ex = p.x + nx * (TRACK.halfWidth + 5);
-    const ey = p.y + ny * (TRACK.halfWidth + 5);
-    ctx.fillStyle = (Math.floor(i / 2) % 2 === 0) ? '#dc2626' : '#f8fafc';
-    ctx.save();
-    ctx.translate(ex, ey);
-    ctx.rotate(p.angle);
-    ctx.fillRect(-7, -7, 14, 14);
-    ctx.restore();
-  }
-  // Bridge planks where the road crosses the north lake.
-  ctx.strokeStyle = 'rgba(120,72,20,0.8)';
-  ctx.lineWidth = 4;
+  // Bridge planks across the north lake stretch.
   for (let s = TRACK.bridgeFrom; s < TRACK.bridgeTo; s += 46) {
     const p = pointAt(s);
-    const nx = -Math.sin(p.angle);
-    const ny = Math.cos(p.angle);
-    ctx.beginPath();
-    ctx.moveTo(p.x + nx * TRACK.halfWidth, p.y + ny * TRACK.halfWidth);
-    ctx.lineTo(p.x - nx * TRACK.halfWidth, p.y - ny * TRACK.halfWidth);
-    ctx.stroke();
-  }
-  // Nitrous pads: cyan chevrons on the racing line — crossing one refills nitrous.
-  for (const pad of TRACK.boostPads) {
-    const pulse = 0.55 + 0.35 * Math.sin(nowMs / 180);
-    for (let k = -1; k <= 1; k++) {
-      const p = pointAt(pad.s + k * 42);
-      ctx.save();
-      ctx.translate(p.x, p.y);
-      ctx.rotate(p.angle);
-      ctx.fillStyle = `rgba(34,211,238,${pulse})`;
-      ctx.beginPath();
-      ctx.moveTo(-16, -30); ctx.lineTo(14, 0); ctx.lineTo(-16, 30); ctx.lineTo(-2, 0);
-      ctx.closePath(); ctx.fill();
-      ctx.restore();
-    }
+    groundQuad(pos, col, p.x, p.y, p.angle + Math.PI / 2, TRACK.halfWidth * 2, 4, 0.14, ...plank);
   }
   // Start / finish: a checkered band across the road.
   const sp = pointAt(0);
-  ctx.save();
-  ctx.translate(sp.x, sp.y);
-  ctx.rotate(sp.angle + Math.PI / 2);
   for (let r = 0; r < 2; r++) {
     for (let c = 0; c < 8; c++) {
-      ctx.fillStyle = (r + c) % 2 === 0 ? '#f8fafc' : '#111827';
-      ctx.fillRect(-TRACK.halfWidth + c * (TRACK.halfWidth * 2 / 8), r * 9 - 9, TRACK.halfWidth * 2 / 8, 9);
+      const across = -TRACK.halfWidth + (c + 0.5) * (TRACK.halfWidth * 2 / 8);
+      const along = r * 9 - 4.5;
+      const nx = -Math.sin(sp.angle);
+      const ny = Math.cos(sp.angle);
+      const cx = sp.x + nx * across + Math.cos(sp.angle) * along;
+      const cy = sp.y + ny * across + Math.sin(sp.angle) * along;
+      groundQuad(pos, col, cx, cy, sp.angle, 9, TRACK.halfWidth * 2 / 8, 0.15, ...((r + c) % 2 === 0 ? checkW : checkB));
     }
   }
-  ctx.restore();
-}
-
-function drawHeadlights(ctx, cars) {
-  // Each car throws a cone of light ahead of it — the night race reads at a glance.
-  ctx.save();
-  ctx.globalCompositeOperation = 'lighter';
-  for (const car of cars) {
-    const nx = Math.cos(car.angle);
-    const ny = Math.sin(car.angle);
-    const px = -ny;
-    const py = nx;
-    const len = 200;
-    const spread = 46;
-    const grad = ctx.createLinearGradient(car.x, car.y, car.x + nx * len, car.y + ny * len);
-    grad.addColorStop(0, 'rgba(254,243,199,0.20)');
-    grad.addColorStop(1, 'rgba(254,243,199,0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.moveTo(car.x + nx * 16 + px * 8, car.y + ny * 16 + py * 8);
-    ctx.lineTo(car.x + nx * len + px * spread, car.y + ny * len + py * spread);
-    ctx.lineTo(car.x + nx * len - px * spread, car.y + ny * len - py * spread);
-    ctx.lineTo(car.x + nx * 16 - px * 8, car.y + ny * 16 - py * 8);
-    ctx.closePath();
-    ctx.fill();
+  // City lights: tiny glowing quads scattered on the rooftops.
+  const rng = mulberry32(777);
+  const litCols = [[0.96, 0.62, 0.04], [0.13, 0.83, 0.93], [0.97, 0.98, 0.99]];
+  for (let i = 0; i < 150; i++) {
+    const x = TRACK.minX + rng() * (TRACK.maxX - TRACK.minX);
+    const z = TRACK.minY + rng() * (TRACK.maxY - TRACK.minY);
+    groundQuad(pos, col, x, z, rng() * Math.PI, 3, 3, 0.2, ...litCols[Math.floor(rng() * 3)]);
   }
-  ctx.restore();
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  const mat = new THREE.MeshBasicMaterial({ vertexColors: true });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.frustumCulled = false;
+  return mesh;
 }
 
-function drawScorePopups(ctx, popups, nowMs) {
-  // Floating "DRIFT +240" texts where the slide ended.
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  for (const sp of popups) {
-    const age = (nowMs - sp.bornMs) / 1200;
-    if (age >= 1) continue;
-    ctx.fillStyle = `rgba(34,211,238,${1 - age})`;
-    ctx.font = 'bold 22px sans-serif';
-    ctx.fillText(sp.text, sp.x, sp.y - age * 46);
+/** The asphalt ribbon: a triangle strip from the centreline samples. */
+function buildRibbon() {
+  const pos = [];
+  const idx = [];
+  const n = TRACK.samples.length;
+  for (let i = 0; i <= n; i++) {
+    const p = TRACK.samples[i % n];
+    const nx = -Math.sin(p.angle);
+    const ny = Math.cos(p.angle);
+    pos.push(p.x + nx * TRACK.halfWidth, 0.1, p.y + ny * TRACK.halfWidth);
+    pos.push(p.x - nx * TRACK.halfWidth, 0.1, p.y - ny * TRACK.halfWidth);
   }
-}
-
-function drawMarks(ctx, marks) {
-  for (const m of marks) {
-    ctx.save();
-    ctx.translate(m.x, m.y);
-    ctx.rotate(m.angle);
-    ctx.fillStyle = `rgba(10,10,12,${0.5 * m.life})`;
-    ctx.fillRect(-16, -8, 32, 4);
-    ctx.fillRect(-16, 4, 32, 4);
-    ctx.restore();
+  for (let i = 0; i < n; i++) {
+    const a = i * 2;
+    idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
   }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  const mat = new THREE.MeshStandardMaterial({ color: 0x3a4048, roughness: 0.95, metalness: 0.05 });
+  return new THREE.Mesh(geo, mat);
 }
 
-function drawParticles(ctx, particles) {
-  for (const p of particles) {
-    const a = Math.max(0, p.life / p.maxLife);
-    if (p.kind === 'boost') {
-      ctx.fillStyle = `rgba(251,146,60,${a})`;
-    } else if (p.kind === 'dust') {
-      ctx.fillStyle = `rgba(194,161,90,${a * 0.8})`;
-    } else {
-      ctx.fillStyle = `rgba(226,232,240,${a * 0.55})`;
+/** Seeded city blocks: dark rooftops the track winds between. */
+function buildCity() {
+  const rng = mulberry32(777);
+  const group = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({ color: 0x232d3d, roughness: 0.9, metalness: 0.1 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0x2a3446, roughness: 0.85, metalness: 0.1 });
+  for (let i = 0; i < 46; i++) {
+    const bw = 60 + rng() * 130;
+    const bh = 50 + rng() * 110;
+    const bx = TRACK.minX + rng() * (TRACK.maxX - TRACK.minX - bw);
+    const by = TRACK.minY + rng() * (TRACK.maxY - TRACK.minY - bh);
+    // Keep the start straight clear: no block may sit in the camera's line
+    // of sight down the grid, or the countdown shot is a black wall.
+    const cx = bx + bw / 2;
+    const cz = by + bh / 2;
+    let clear = true;
+    for (let s = -100; s <= 300; s += 20) {
+      const p = pointAt(s);
+      if (Math.hypot(p.x - cx, p.y - cz) < 180) { clear = false; break; }
     }
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, p.size * (1 + (1 - a) * 1.6), 0, Math.PI * 2);
-    ctx.fill();
+    if (!clear) continue;
+    const h = 14 + rng() * 42;
+    const block = new THREE.Mesh(new THREE.BoxGeometry(bw, h, bh), mat);
+    block.position.set(bx + bw / 2, h / 2 - 0.5, by + bh / 2);
+    group.add(block);
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(bw * 0.9, 1.5, bh * 0.9), roofMat);
+    roof.position.set(bx + bw / 2, h + 0.2, by + bh / 2);
+    group.add(roof);
   }
+  return group;
 }
 
-function drawCar(ctx, car, nowMs) {
-  ctx.save();
-  ctx.translate(car.x, car.y);
-  ctx.rotate(car.angle);
-  const spec = car.spec;
-  // Shadow.
-  ctx.fillStyle = 'rgba(0,0,0,0.35)';
-  ctx.beginPath(); ctx.ellipse(2, 3, CAR_LEN / 2 + 2, CAR_WID / 2 + 3, 0, 0, Math.PI * 2); ctx.fill();
-  // Wheels.
-  ctx.fillStyle = '#0f172a';
-  const wx = [-11, 11];
-  const wy = [-CAR_WID / 2 - 2, CAR_WID / 2 - 2];
-  for (const x of wx) for (const y of wy) ctx.fillRect(x - 5, y, 10, 5);
-  // Body by silhouette.
-  ctx.fillStyle = spec.color;
-  ctx.beginPath();
-  if (spec.shape === 'wedge') {
-    ctx.moveTo(CAR_LEN / 2, 0);
-    ctx.lineTo(CAR_LEN / 2 - 10, -CAR_WID / 2);
-    ctx.lineTo(-CAR_LEN / 2 + 6, -CAR_WID / 2);
-    ctx.lineTo(-CAR_LEN / 2, 0);
-    ctx.lineTo(-CAR_LEN / 2 + 6, CAR_WID / 2);
-    ctx.lineTo(CAR_LEN / 2 - 10, CAR_WID / 2);
-  } else if (spec.shape === 'dart') {
-    ctx.moveTo(CAR_LEN / 2 + 4, 0);
-    ctx.lineTo(CAR_LEN / 2 - 14, -CAR_WID / 2 + 2);
-    ctx.lineTo(-CAR_LEN / 2, -CAR_WID / 2 + 4);
-    ctx.lineTo(-CAR_LEN / 2, CAR_WID / 2 - 4);
-    ctx.lineTo(CAR_LEN / 2 - 14, CAR_WID / 2 - 2);
-  } else {
-    ctx.rect(-CAR_LEN / 2, -CAR_WID / 2, CAR_LEN, CAR_WID);
-  }
-  ctx.closePath(); ctx.fill();
-  // Cockpit + stripe.
-  ctx.fillStyle = spec.dark;
-  ctx.beginPath(); ctx.ellipse(-2, 0, 8, 5.5, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = 'rgba(255,255,255,0.75)';
-  ctx.fillRect(-CAR_LEN / 2 + 4, -1.5, 8, 3);
-  // Rear wing.
-  ctx.fillStyle = spec.dark;
-  ctx.fillRect(-CAR_LEN / 2 - 2, -CAR_WID / 2 - 1, 4, CAR_WID + 2);
-  // Boost flame.
-  if (car.boosting) {
-    ctx.fillStyle = '#fb923c';
-    ctx.beginPath();
-    ctx.moveTo(-CAR_LEN / 2 - 2, -6);
-    ctx.lineTo(-CAR_LEN / 2 - 16 - Math.random() * 8, 0);
-    ctx.lineTo(-CAR_LEN / 2 - 2, 6);
-    ctx.closePath(); ctx.fill();
-  }
-  ctx.restore();
-  // Player marker: a small white chevron above the car.
-  if (car.isPlayer) {
-    ctx.save();
-    ctx.translate(car.x, car.y - 30 + Math.sin(nowMs / 240) * 2);
-    ctx.fillStyle = '#f8fafc';
-    ctx.beginPath(); ctx.moveTo(-7, -4); ctx.lineTo(7, -4); ctx.lineTo(0, 5); ctx.closePath(); ctx.fill();
-    ctx.restore();
-  }
-}
-
-function drawTunnel(ctx) {
+/** The Gull Tunnel: a rock arch over the road where it climbs the west side. */
+function buildTunnel() {
   const p = pointAt(TRACK.tunnelS);
-  ctx.save();
-  ctx.translate(p.x, p.y);
-  ctx.rotate(p.angle + Math.PI / 2);
-  ctx.fillStyle = '#292524';
-  ctx.fillRect(-TRACK.halfWidth - 26, -16, (TRACK.halfWidth + 26) * 2, 32);
-  ctx.fillStyle = '#44403c';
-  ctx.fillRect(-TRACK.halfWidth - 26, -16, (TRACK.halfWidth + 26) * 2, 6);
-  ctx.fillStyle = 'rgba(0,0,0,0.45)';
-  ctx.fillRect(-TRACK.halfWidth, -16, TRACK.halfWidth * 2, 32);
-  ctx.fillStyle = '#f59e0b';
-  ctx.font = 'bold 15px sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('GULL TUNNEL', 0, -24);
-  ctx.restore();
+  const group = new THREE.Group();
+  const rock = new THREE.MeshStandardMaterial({ color: 0x292524, roughness: 1, metalness: 0 });
+  const arch = new THREE.Mesh(new THREE.CylinderGeometry(TRACK.halfWidth + 30, TRACK.halfWidth + 30, 34, 20, 1, true, 0, Math.PI), rock);
+  arch.rotation.z = Math.PI / 2; // cylinder axis along the road
+  arch.rotation.y = -p.angle; // align the arch with the road direction
+  arch.position.set(p.x, 0, p.y);
+  group.add(arch);
+  return group;
 }
 
-function positionWord(pos) {
-  return pos === 1 ? '1st' : pos === 2 ? '2nd' : pos === 3 ? '3rd' : `${pos}th`;
+/** Rain: points falling in a box around the camera, recycled as they land. */
+function makeRain(scene) {
+  const N = 1200;
+  const pos = new Float32Array(N * 3);
+  const speeds = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    pos[i * 3] = (Math.random() - 0.5) * 500;
+    pos[i * 3 + 1] = Math.random() * 160;
+    pos[i * 3 + 2] = (Math.random() - 0.5) * 500;
+    speeds[i] = 260 + Math.random() * 120;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const mat = new THREE.PointsMaterial({ color: 0x94c5ff, size: 2.2, transparent: true, opacity: 0.55 });
+  const points = new THREE.Points(geo, mat);
+  points.visible = false;
+  points.frustumCulled = false;
+  scene.add(points);
+  return {
+    points,
+    update(camX, camZ, dt) {
+      const arr = geo.attributes.position.array;
+      for (let i = 0; i < N; i++) {
+        arr[i * 3 + 1] -= speeds[i] * dt;
+        arr[i * 3] -= 40 * dt; // slant with the wind
+        if (arr[i * 3 + 1] < 0) {
+          arr[i * 3] = camX + (Math.random() - 0.5) * 500;
+          arr[i * 3 + 1] = 140 + Math.random() * 20;
+          arr[i * 3 + 2] = camZ + (Math.random() - 0.5) * 500;
+        }
+      }
+      geo.attributes.position.needsUpdate = true;
+    },
+  };
 }
 
-function drawHUD(ctx, race, w, h, nowMs) {
-  const p = race.player;
-  const speedKmh = Math.round(p.speed * 0.42);
-  ctx.textBaseline = 'middle';
-  // Left: lap + sector + the weather arc.
-  ctx.fillStyle = 'rgba(10,14,20,0.82)';
-  roundRect(ctx, 14, 12, 270, 88, 10); ctx.fill();
-  ctx.fillStyle = '#f59e0b';
-  ctx.font = 'bold 26px sans-serif'; ctx.textAlign = 'left';
-  ctx.fillText(`LAP ${Math.min(p.lap, TOTAL_LAPS)}/${TOTAL_LAPS}`, 28, 34);
-  ctx.fillStyle = '#e2e8f0';
-  ctx.font = 'bold 13px sans-serif';
-  ctx.fillText(sectorAt(p.s), 28, 60);
-  ctx.fillStyle = race.weather === 'RAIN' ? '#38bdf8' : '#94a3b8';
-  ctx.font = 'bold 13px sans-serif';
-  ctx.fillText(race.weather === 'RAIN' ? 'RAIN — GRIP -15%' : `RAIN IN ${rainInSeconds(race, nowMs)}s`, 28, 82);
-  // Centre: position + the gap to the car ahead + camera mode.
-  ctx.fillStyle = 'rgba(10,14,20,0.82)';
-  roundRect(ctx, w / 2 - 90, 12, 180, 88, 10); ctx.fill();
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = 'bold 30px sans-serif'; ctx.textAlign = 'center';
-  ctx.fillText(positionWord(p.position), w / 2, 36);
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = 'bold 12px sans-serif';
-  ctx.fillText(`OF 4  •  3 LAPS  •  CAM ${race.camMode === 'wide' ? 'WIDE' : 'CHASE'}`, w / 2, 60);
-  ctx.fillStyle = '#e2e8f0';
-  ctx.font = 'bold 13px sans-serif';
-  ctx.fillText(gapLine(race), w / 2, 82);
-  // Right: speed + tyre wear.
-  ctx.fillStyle = 'rgba(10,14,20,0.82)';
-  roundRect(ctx, w - 284, 12, 270, 88, 10); ctx.fill();
-  ctx.fillStyle = p.boosting || p.charging ? '#22d3ee' : '#f8fafc';
-  ctx.font = 'bold 30px sans-serif'; ctx.textAlign = 'right';
-  ctx.fillText(`${speedKmh}`, w - 86, 36);
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = 'bold 13px sans-serif';
-  ctx.fillText('km/h', w - 48, 38);
-  if (p.drafting) {
-    ctx.fillStyle = '#22d3ee';
-    ctx.font = 'bold 13px sans-serif';
-    ctx.fillText('DRAFT +8%', w - 48, 58);
-  }
-  ctx.fillStyle = '#334155';
-  roundRect(ctx, w - 270, 58, 130, 8, 4); ctx.fill();
-  ctx.fillStyle = p.boosting || p.charging ? '#22d3ee' : '#f59e0b';
-  roundRect(ctx, w - 270, 58, 130 * Math.min(1, p.speed / 660), 8, 4); ctx.fill();
-  ctx.fillStyle = '#e2e8f0';
-  ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'left';
-  const tyreColor = p.tyre > 60 ? '#4ade80' : p.tyre > 40 ? '#f59e0b' : '#ef4444';
-  ctx.fillStyle = tyreColor;
-  ctx.fillText(`TYRE ${Math.round(p.tyre)}%`, w - 270, 82);
-  ctx.fillStyle = '#e2e8f0';
-  ctx.fillText(`DRIFT ${Math.round(p.driftScore)}`, w - 170, 82);
-  // Nitrous meter: hold SPACE to burn +40 km/h; draft and drift refill it.
-  ctx.fillStyle = 'rgba(10,14,20,0.82)';
-  roundRect(ctx, w - 284, 108, 270, 52, 10); ctx.fill();
-  ctx.fillStyle = '#22d3ee';
-  ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'left';
-  ctx.fillText(`NITROUS ${Math.round(p.nitro)}%`, w - 270, 126);
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'right';
-  ctx.fillText('HOLD SPACE +40 km/h', w - 28, 126);
-  ctx.fillStyle = '#334155';
-  roundRect(ctx, w - 270, 140, 242, 8, 4); ctx.fill();
-  ctx.fillStyle = '#22d3ee';
-  roundRect(ctx, w - 270, 140, 242 * (p.nitro / 100), 8, 4); ctx.fill();
-  // Best lap, bottom-right above the threat panel.
-  if (p.bestLapMs) {
-    ctx.fillStyle = 'rgba(10,14,20,0.72)';
-    roundRect(ctx, w - 214, h - 148, 200, 34, 8); ctx.fill();
-    ctx.fillStyle = '#e2e8f0';
-    ctx.font = 'bold 14px sans-serif'; ctx.textAlign = 'right';
-    ctx.fillText(`BEST LAP ${lapTimeMs(p.bestLapMs)}`, w - 28, h - 130);
-  }
-  // Threat panel: the rival ahead, its distance, and the move that beats it.
-  drawThreatPanel(ctx, race, w, h);
-  // Off-track warning + respawn hint.
-  if (p.offTrack) {
-    ctx.fillStyle = '#f59e0b';
-    ctx.font = 'bold 18px sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText('OFF TRACK — SLOWING · R TO RESPAWN (+3s)', w / 2, 124);
-  }
-  drawMinimap(ctx, race, w, h);
+/** Tyre marks: dark quads rebuilt from the race's mark list each frame. */
+function makeMarks(scene) {
+  const MAX = 250;
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAX * 6 * 3), 3));
+  const mat = new THREE.MeshBasicMaterial({ color: 0x050507, transparent: true, opacity: 0.55, depthWrite: false });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.frustumCulled = false;
+  scene.add(mesh);
+  return {
+    update(marks) {
+      const arr = geo.attributes.position.array;
+      const take = marks.slice(-MAX);
+      let v = 0;
+      for (const m of take) {
+        const c = Math.cos(m.angle);
+        const s = Math.sin(m.angle);
+        const corners = [[-16, -3], [16, -3], [16, 3], [-16, 3]].map(([a, d]) => [m.x + a * c - d * s, m.y + a * s + d * c]);
+        for (const i of [0, 1, 2, 0, 2, 3]) {
+          arr[v++] = corners[i][0];
+          arr[v++] = 0.16;
+          arr[v++] = corners[i][1];
+        }
+      }
+      geo.setDrawRange(0, take.length * 6);
+      geo.attributes.position.needsUpdate = true;
+    },
+  };
 }
 
-/** Gap to the car ahead of the player, in metres — or LEADING. */
-function gapLine(race) {
-  const p = race.player;
-  let best = null;
-  let bestGap = Infinity;
-  for (const car of race.cars) {
-    if (car === p) continue;
-    const gap = car.totalS - p.totalS;
-    if (gap > 0 && gap < bestGap) { best = car; bestGap = gap; }
-  }
-  if (!best) return 'LEADING THE RACE';
-  return `AHEAD ${best.spec.name} ${Math.round(bestGap / 4)}m`;
+/** Smoke / boost / dust particles: one Points cloud, recycled by life. */
+function makeParticles(scene) {
+  const MAX = 400;
+  const pos = new Float32Array(MAX * 3);
+  const col = new Float32Array(MAX * 3);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  const mat = new THREE.PointsMaterial({ size: 7, vertexColors: true, transparent: true, opacity: 0.75, depthWrite: false });
+  const points = new THREE.Points(geo, mat);
+  points.frustumCulled = false;
+  scene.add(points);
+  const smoke = [0.88, 0.91, 0.94];
+  const boost = [0.98, 0.57, 0.24];
+  const dust = [0.76, 0.63, 0.35];
+  return {
+    update(particles) {
+      const take = particles.slice(-MAX);
+      for (let i = 0; i < MAX; i++) {
+        const p = take[i];
+        if (!p) { pos[i * 3 + 1] = -100; continue; }
+        const a = Math.max(0, p.life / p.maxLife);
+        const c = p.kind === 'boost' ? boost : p.kind === 'dust' ? dust : smoke;
+        pos[i * 3] = p.x;
+        pos[i * 3 + 1] = 2 + (1 - a) * 8;
+        pos[i * 3 + 2] = p.y;
+        col[i * 3] = c[0] * a;
+        col[i * 3 + 1] = c[1] * a;
+        col[i * 3 + 2] = c[2] * a;
+      }
+      geo.attributes.position.needsUpdate = true;
+      geo.attributes.color.needsUpdate = true;
+    },
+  };
 }
 
-/** Threat panel (bottom-right): nearest rival, distance, and the move that beats it. */
-function drawThreatPanel(ctx, race, w, h) {
-  const p = race.player;
-  const panelW = 320;
-  const panelH = 78;
-  const x0 = w - panelW - 14;
-  const y0 = h - panelH - 14;
-  ctx.fillStyle = 'rgba(10,14,20,0.85)';
-  roundRect(ctx, x0, y0, panelW, panelH, 10); ctx.fill();
-  ctx.strokeStyle = p.drafting ? '#22d3ee' : '#f59e0b';
-  ctx.lineWidth = 2;
-  roundRect(ctx, x0, y0, panelW, panelH, 10); ctx.stroke();
-  let line1;
-  let line2;
-  if (p.drafting && p.draftTarget) {
-    line1 = `${p.draftTarget.spec.name} ${Math.round(p.draftGapM)}m — DRAFT TO PASS`;
-    line2 = 'IN THE SLIPSTREAM · +8% TOP SPEED';
-  } else {
-    let best = null;
-    let bestGap = Infinity;
+/** Chase-cam renderer. Returns { render, resize, project, camera }. */
+export function makeRenderer(canvas) {
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0d1526);
+  scene.fog = new THREE.Fog(0x0d1526, 400, 2200);
+
+  const camera = new THREE.PerspectiveCamera(62, 16 / 9, 1, 4000);
+
+  // Night light: a cool moon + a warm horizon glow, no hard shadows (fast).
+  // The asphalt is light enough and the lamps bright enough that the road,
+  // the cars and the city read as a night scene, not a black void.
+  scene.add(new THREE.HemisphereLight(0x3a5a80, 0x10151f, 2.0));
+  const moon = new THREE.DirectionalLight(0xbfd9ff, 2.5);
+  moon.position.set(400, 600, 300);
+  scene.add(moon);
+  const startGlow = new THREE.PointLight(0xf59e0b, 50000, 600, 1.8);
+  const sp = pointAt(0);
+  startGlow.position.set(sp.x, 60, sp.y);
+  scene.add(startGlow);
+  // The player's headlights: a spotlight that lights the road ahead, so the
+  // chase view is never a dark tunnel. Decay 2 (physical falloff): the pool
+  // is bright near the car and fades with distance, so a rival ahead is lit,
+  // not blown out white.
+  const headlight = new THREE.SpotLight(0xfff2cc, 15000, 500, 0.5, 0.6, 2);
+  scene.add(headlight);
+  scene.add(headlight.target);
+
+  // Ground: a dark plain the circuit sits on, plus the north lake and the sea.
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(4200, 3200),
+    new THREE.MeshStandardMaterial({ color: 0x151b26, roughness: 1, metalness: 0 }),
+  );
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.set(1180, -0.6, 840);
+  scene.add(ground);
+  const waterMat = new THREE.MeshStandardMaterial({ color: 0x0b1e33, roughness: 0.25, metalness: 0.55 });
+  const lake = new THREE.Mesh(new THREE.CircleGeometry(620, 40), waterMat);
+  lake.rotation.x = -Math.PI / 2;
+  lake.scale.set(1, 0.35, 1);
+  lake.position.set(1050, -1.2, 120);
+  scene.add(lake);
+  const sea = new THREE.Mesh(new THREE.CircleGeometry(420, 40), waterMat);
+  sea.rotation.x = -Math.PI / 2;
+  sea.scale.set(1, 0.55, 1);
+  sea.position.set(2100, -1.2, 1560);
+  scene.add(sea);
+
+  scene.add(buildRibbon());
+  scene.add(buildGroundDetail());
+  scene.add(buildCity());
+  scene.add(buildTunnel());
+
+  // Nitrous pads: pulsing cyan chevrons on the racing line.
+  const padMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.7, side: THREE.DoubleSide });
+  const padGroup = new THREE.Group();
+  for (const pad of TRACK.boostPads) {
+    for (let k = -1; k <= 1; k++) {
+      const p = pointAt(pad.s + k * 42);
+      const chev = new THREE.Mesh(new THREE.PlaneGeometry(26, 22), padMat);
+      chev.rotation.x = -Math.PI / 2;
+      chev.rotation.z = -p.angle + Math.PI / 2;
+      chev.position.set(p.x, 0.2, p.y);
+      padGroup.add(chev);
+    }
+  }
+  scene.add(padGroup);
+
+  const rain = makeRain(scene);
+  const marks = makeMarks(scene);
+  const particles = makeParticles(scene);
+
+  // One mesh per car, plus a white chevron floating over the player's car.
+  const carMeshes = new Map();
+  const marker = new THREE.Mesh(
+    new THREE.ConeGeometry(2.5, 5, 4),
+    new THREE.MeshBasicMaterial({ color: 0xf8fafc }),
+  );
+  marker.rotation.x = Math.PI; // tip pointing down at the player's car
+  scene.add(marker);
+
+  // Title scene: the three player cars parked on the grid, orbited by the camera.
+  const titleCars = CAR_SPECS.map((spec) => {
+    const { group } = buildCarMesh(spec);
+    group.visible = false;
+    scene.add(group);
+    return { spec, group };
+  });
+
+  let lastMs = 0;
+  const camPos = new THREE.Vector3(0, 40, -80);
+  const camTarget = new THREE.Vector3();
+
+  function placeCarMesh(car, nowMs) {
+    let entry = carMeshes.get(car);
+    if (!entry) {
+      entry = buildCarMesh(car.spec);
+      scene.add(entry.group);
+      carMeshes.set(car, entry);
+    }
+    const { group, flame } = entry;
+    group.visible = true;
+    group.position.set(car.x, 0, car.y);
+    group.rotation.y = -car.angle;
+    // The slide banks the car a touch: the nose points along the heading while
+    // the car travels along heading + slide, so the drift reads on its own.
+    const slideMag = Math.hypot(car.slideX, car.slideY);
+    if (slideMag > 5) {
+      const cross = Math.cos(car.angle) * car.slideY - Math.sin(car.angle) * car.slideX;
+      group.rotation.z = Math.max(-0.06, Math.min(0.06, -cross * 0.0004));
+    } else {
+      group.rotation.z = 0;
+    }
+    flame.visible = car.boosting || car.charging;
+    if (flame.visible) {
+      const f = 0.8 + 0.35 * Math.sin(nowMs / 28 + car.position * 2);
+      flame.scale.set(f, f, f);
+    }
+  }
+
+  // snap = true jumps the camera straight to its chase position (screenshots:
+  // the frozen clock makes the lerp frame-count dependent, so a shot would
+  // catch the camera mid-flight). Live play uses the smooth lerp.
+  function chaseCamera(race, dt, nowMs, snap) {
+    const p = race.player;
+    const fx = Math.cos(p.angle);
+    const fz = Math.sin(p.angle);
+    // A touch to the side, so the chase view is a three-quarter rear shot
+    // and the car's flank — not just its rear plate — reads.
+    const px = -fz;
+    const pz = fx;
+    const lerp = (cur, target, rate) => snap ? target : cur + (target - cur) * Math.min(1, rate * dt);
+    if (race.phase === 'countdown') {
+      // Grid establishing shot: back and to the side, down the straight.
+      camPos.set(p.x - fx * 80 + px * 20, 26, p.y - fz * 80 + pz * 20);
+      camTarget.set(p.x + fx * 160, 2, p.y + fz * 160);
+    } else if (race.phase === 'finished') {
+      // Results: a high wide shot of the track in the rain, so no single
+      // car fills the frame behind the results table.
+      camPos.x = lerp(camPos.x, p.x - fx * 110 + px * 20, 5);
+      camPos.y = lerp(camPos.y, 65, 5);
+      camPos.z = lerp(camPos.z, p.y - fz * 110 + pz * 20, 5);
+      camTarget.set(p.x + fx * 60, 2, p.y + fz * 60);
+    } else if (race.camMode === 'wide') {
+      camPos.x = lerp(camPos.x, p.x - fx * 80 + px * 16, 5);
+      camPos.y = lerp(camPos.y, 38, 5);
+      camPos.z = lerp(camPos.z, p.y - fz * 80 + pz * 16, 5);
+      camTarget.set(p.x + fx * 60, 2, p.y + fz * 60);
+    } else {
+      // Close chase: tight behind the car, high enough to see the rival
+      // ahead over the player's roof, so it fills the lower frame and the
+      // road ahead stays visible above it. While drifting the camera pulls
+      // back and up: the field rubber-bands, so a rival is always metres
+      // behind in the hairpin, and at chase distance it fills the frame as
+      // a flat slab — the wider shot shows the slide, the corner and the
+      // rival behind as a car, not a wall.
+      const dist = p.drifting ? 65 : 44;
+      const height = p.drifting ? 30 : 21;
+      const lat = p.drifting ? 16 : 12;
+      camPos.x = lerp(camPos.x, p.x - fx * dist + px * lat, 8);
+      camPos.y = lerp(camPos.y, height, 8);
+      camPos.z = lerp(camPos.z, p.y - fz * dist + pz * lat, 8);
+      camTarget.set(p.x + fx * (p.drifting ? 70 : 55), 4, p.y + fz * (p.drifting ? 70 : 55));
+    }
+    camera.position.copy(camPos);
+    camera.lookAt(camTarget);
+    void nowMs;
+  }
+
+  function titleCamera(nowMs) {
+    const cx = 430;
+    const cz = 1420;
+    const a = nowMs / 6000;
+    camPos.set(cx + Math.cos(a) * 95, 34, cz + Math.sin(a) * 95);
+    camTarget.set(cx, 6, cz);
+    camera.position.copy(camPos);
+    camera.lookAt(camTarget);
+  }
+
+  function render(race, w, h, nowMs, snap) {
+    const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastMs) / 1000 || 0.016));
+    lastMs = nowMs;
+    const inTitle = race.phase === 'title' || race.phase === 'select';
+    // The headlights follow the player car and light the road ahead.
+    const hp = race.player;
+    const hfx = Math.cos(hp.angle);
+    const hfz = Math.sin(hp.angle);
+    headlight.position.set(hp.x, 8, hp.y);
+    headlight.target.position.set(hp.x + hfx * 140, 0, hp.y + hfz * 140);
+    // Title: show the three display cars, hide the race cars.
+    for (const tc of titleCars) {
+      tc.group.visible = inTitle;
+      if (inTitle) {
+        const slot = CAR_SPECS.indexOf(tc.spec);
+        const p = pointAt(-30);
+        const lat = (slot - 1) * 42;
+        const nx = -Math.sin(p.angle);
+        const ny = Math.cos(p.angle);
+        tc.group.position.set(p.x + nx * lat, 0, p.y + ny * lat);
+        tc.group.rotation.y = -p.angle;
+      }
+    }
     for (const car of race.cars) {
-      if (car === p) continue;
-      const gap = car.totalS - p.totalS;
-      if (gap > 0 && gap < bestGap) { best = car; bestGap = gap; }
+      const entry = carMeshes.get(car);
+      if (entry) entry.group.visible = !inTitle;
     }
-    if (best) {
-      line1 = `${best.spec.name} ${Math.round(bestGap / 4)}m AHEAD`;
-      line2 = 'CLOSE IN TO DRAFT · BRAKE LATE';
+    if (inTitle) {
+      titleCamera(nowMs);
     } else {
-      line1 = 'CLEAR AIR — NO RIVAL AHEAD';
-      line2 = 'HOLD THE LINE · SAVE NITROUS';
+      for (const car of race.cars) placeCarMesh(car, nowMs);
+      chaseCamera(race, dt, nowMs, !!snap);
+      // Player marker: a small white chevron bobbing over the player's car
+      // while racing (hidden on the grid, where it would sit under the
+      // countdown lights).
+      marker.visible = race.phase === 'racing';
+      marker.position.set(race.player.x, 12 + Math.sin(nowMs / 240) * 1, race.player.y);
+      marker.rotation.y = nowMs / 500;
     }
-  }
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = 'bold 15px sans-serif'; ctx.textAlign = 'left';
-  ctx.fillText(line1, x0 + 14, y0 + 20);
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = 'bold 12px sans-serif';
-  ctx.fillText(line2, x0 + 14, y0 + 42);
-  ctx.fillStyle = '#22d3ee';
-  ctx.font = 'bold 12px sans-serif';
-  ctx.fillText('DRAFT + DRIFT REFILL NITROUS', x0 + 14, y0 + 64);
-}
+    if (inTitle) marker.visible = false;
 
-function drawMinimap(ctx, race, w, h) {
-  const mw = 190;
-  const mh = 132;
-  const x0 = 14;
-  const y0 = h - mh - 14;
-  ctx.fillStyle = 'rgba(10,14,20,0.82)';
-  roundRect(ctx, x0, y0, mw, mh, 10); ctx.fill();
-  const sx = (mw - 24) / (TRACK.maxX - TRACK.minX);
-  const sy = (mh - 24) / (TRACK.maxY - TRACK.minY);
-  const sc = Math.min(sx, sy);
-  const ox = x0 + 12 + ((mw - 24) - (TRACK.maxX - TRACK.minX) * sc) / 2;
-  const oy = y0 + 12 + ((mh - 24) - (TRACK.maxY - TRACK.minY) * sc) / 2;
-  const mapX = (x) => ox + (x - TRACK.minX) * sc;
-  const mapY = (y) => oy + (y - TRACK.minY) * sc;
-  ctx.strokeStyle = '#64748b';
-  ctx.lineWidth = 5;
-  ctx.beginPath();
-  ctx.moveTo(mapX(TRACK.samples[0].x), mapY(TRACK.samples[0].y));
-  for (const p of TRACK.samples) ctx.lineTo(mapX(p.x), mapY(p.y));
-  ctx.closePath(); ctx.stroke();
-  ctx.strokeStyle = '#f8fafc';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(mapX(TRACK.samples[0].x), mapY(TRACK.samples[0].y));
-  for (const p of TRACK.samples) ctx.lineTo(mapX(p.x), mapY(p.y));
-  ctx.closePath(); ctx.stroke();
-  for (const car of race.cars) {
-    ctx.fillStyle = car.spec.color;
-    ctx.beginPath();
-    ctx.arc(mapX(car.x), mapY(car.y), car.isPlayer ? 5 : 3.5, 0, Math.PI * 2);
-    ctx.fill();
-    if (car.isPlayer) {
-      ctx.strokeStyle = '#f8fafc';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.arc(mapX(car.x), mapY(car.y), 7.5, 0, Math.PI * 2); ctx.stroke();
-    }
-  }
-}
-
-function drawCountdown(ctx, race, w, h, nowMs) {
-  const lights = countdownLights(race, nowMs);
-  ctx.fillStyle = 'rgba(8,10,14,0.45)';
-  ctx.fillRect(0, 0, w, h);
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = 'bold 34px sans-serif'; ctx.textAlign = 'center';
-  ctx.fillText(lights >= 4 ? 'GO!' : 'GET READY', w / 2, h / 2 - 180);
-  for (let i = 0; i < 3; i++) {
-    const cx = w / 2 + (i - 1) * 74;
-    ctx.fillStyle = '#1e293b';
-    ctx.beginPath(); ctx.arc(cx, h / 2 - 120, 28, 0, Math.PI * 2); ctx.fill();
-    if (lights >= i + 1 && lights < 4) {
-      ctx.fillStyle = '#ef4444';
-      ctx.beginPath(); ctx.arc(cx, h / 2 - 120, 21, 0, Math.PI * 2); ctx.fill();
-    }
-  }
-  // The signature mechanic, written on the cover: ride the slipstream.
-  ctx.fillStyle = '#f59e0b';
-  ctx.font = 'bold 24px sans-serif';
-  ctx.fillText('RIDE THEIR AIR. THE SLIPSTREAM IS FREE SPEED.', w / 2, h / 2 - 60);
-  if (lights >= 4) {
-    ctx.fillStyle = '#22c55e';
-    ctx.font = 'bold 64px sans-serif';
-    ctx.fillText('GO!', w / 2, h / 2 + 60);
-  }
-}
-
-function statBar(ctx, x, y, w, label, frac, color) {
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'left';
-  ctx.fillText(label, x, y);
-  ctx.fillStyle = '#334155';
-  roundRect(ctx, x + 64, y - 6, w, 10, 5); ctx.fill();
-  ctx.fillStyle = color;
-  roundRect(ctx, x + 64, y - 6, w * frac, 10, 5); ctx.fill();
-}
-
-function drawTitle(ctx, race, w, h, nowMs) {
-  ctx.fillStyle = 'rgba(8,12,10,0.62)';
-  ctx.fillRect(0, 0, w, h);
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#f59e0b';
-  ctx.font = 'bold 64px sans-serif';
-  ctx.fillText('EMBER COAST GP', w / 2, 116);
-  ctx.fillStyle = '#f59e0b';
-  ctx.font = 'bold 24px sans-serif';
-  ctx.fillText('RIDE THEIR AIR. THE SLIPSTREAM IS FREE SPEED.', w / 2, 152);
-  ctx.fillStyle = '#e2e8f0';
-  ctx.font = 'bold 16px sans-serif';
-  ctx.fillText('3 CARS  ·  5 SECTORS  ·  2 WEATHERS  ·  3 RIVALS  ·  3 LAPS  ·  2 NITROUS PADS  ·  NIGHT', w / 2, 182);
-  // Car select cards.
-  const cw = 250;
-  const ch = 176;
-  const gap = 24;
-  const total = cw * 3 + gap * 2;
-  const x0 = (w - total) / 2;
-  const y0 = 212;
-  CAR_SPECS.forEach((spec, i) => {
-    const x = x0 + i * (cw + gap);
-    const selected = race.selectedSpec.id === spec.id;
-    ctx.fillStyle = selected ? 'rgba(245,158,11,0.22)' : 'rgba(10,14,20,0.85)';
-    roundRect(ctx, x, y0, cw, ch, 12); ctx.fill();
-    ctx.strokeStyle = selected ? '#f59e0b' : '#334155';
-    ctx.lineWidth = selected ? 3 : 1.5;
-    roundRect(ctx, x, y0, cw, ch, 12); ctx.stroke();
-    // Car silhouette, top-down.
-    ctx.save();
-    ctx.translate(x + cw / 2, y0 + 42);
-    ctx.rotate(-Math.PI / 2);
-    ctx.fillStyle = spec.color;
-    ctx.beginPath();
-    if (spec.shape === 'wedge') {
-      ctx.moveTo(20, 0); ctx.lineTo(10, -11); ctx.lineTo(-14, -11); ctx.lineTo(-18, 0); ctx.lineTo(-14, 11); ctx.lineTo(10, 11);
-    } else if (spec.shape === 'dart') {
-      ctx.moveTo(24, 0); ctx.lineTo(6, -9); ctx.lineTo(-18, -7); ctx.lineTo(-18, 7); ctx.lineTo(6, 9);
-    } else {
-      ctx.rect(-18, -11, 36, 22);
-    }
-    ctx.closePath(); ctx.fill();
-    ctx.restore();
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = 'bold 20px sans-serif';
-    ctx.fillText(spec.name, x + cw / 2, y0 + 92);
-    statBar(ctx, x + 18, y0 + 110, 130, 'GRIP', spec.grip / 1.3, spec.color);
-    statBar(ctx, x + 18, y0 + 128, 130, 'SPEED', spec.vmax / 680, spec.color);
-    statBar(ctx, x + 18, y0 + 146, 130, 'LAUNCH', spec.accel / 560, spec.color);
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = 'bold 12px sans-serif';
-    ctx.textAlign = 'center';
-    const gripPct = Math.round((spec.tyre.grip - 1) * 100);
-    ctx.fillText(`${spec.tyre.name} TYRES ${gripPct >= 0 ? '+' : ''}${gripPct}% GRIP · WEAR ${spec.tyre.wear}x`, x + cw / 2, y0 + 166);
-  });
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = 'bold 18px sans-serif';
-  ctx.textAlign = 'center';
-  const blink = Math.sin(nowMs / 300) > 0;
-  if (blink) ctx.fillText('Click a car, then press ENTER — Arrows/WASD drive · SPACE nitrous · C camera · R respawn', w / 2, y0 + ch + 52);
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '15px sans-serif';
-  ctx.fillText('Draft a rival to refill nitrous. Drift hard for drift score. Rain arrives 40s in and cuts grip 15%.', w / 2, y0 + ch + 84);
-}
-
-function drawResults(ctx, race, w, h) {
-  ctx.fillStyle = 'rgba(8,10,14,0.66)';
-  ctx.fillRect(0, 0, w, h);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#f59e0b';
-  ctx.font = 'bold 44px sans-serif';
-  ctx.fillText('RACE COMPLETE', w / 2, 110);
-  const rows = race.results || [];
-  const pw = 560;
-  const ph = 62;
-  const x0 = (w - pw) / 2;
-  const y0 = 160;
-  rows.forEach((row, i) => {
-    const y = y0 + i * (ph + 10);
-    ctx.fillStyle = row.isPlayer ? 'rgba(245,158,11,0.25)' : 'rgba(10,14,20,0.85)';
-    roundRect(ctx, x0, y, pw, ph, 10); ctx.fill();
-    ctx.strokeStyle = row.isPlayer ? '#f59e0b' : '#334155';
-    ctx.lineWidth = row.isPlayer ? 2.5 : 1;
-    roundRect(ctx, x0, y, pw, ph, 10); ctx.stroke();
-    ctx.fillStyle = row.color;
-    ctx.beginPath(); ctx.arc(x0 + 36, y + ph / 2, 12, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = 'bold 22px sans-serif'; ctx.textAlign = 'left';
-    ctx.fillText(`${row.position}.  ${row.name}${row.isPlayer ? '  (YOU)' : ''}`, x0 + 60, y + ph / 2 + 1);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = '#e2e8f0';
-    ctx.font = 'bold 16px sans-serif';
-    const time = row.totalMs != null ? lapTimeMs(row.totalMs) : '—';
-    const best = row.bestLapMs != null ? `BEST ${lapTimeMs(row.bestLapMs)}` : '';
-    const drift = row.driftScore != null ? `DRIFT ${row.driftScore}` : '';
-    ctx.fillText(`${time}   ${best}   ${drift}`, x0 + pw - 20, y + ph / 2 + 1);
-  });
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = 'bold 18px sans-serif'; ctx.textAlign = 'center';
-  ctx.fillText('Press R to race again', w / 2, y0 + rows.length * (ph + 10) + 30);
-}
-
-/** Main render entry: draws the world for the current race phase. */
-export function render(ctx, race, w, h, nowMs) {
-  const p = race.player;
-  // Camera: chase is close, wide shows the sector (C toggles); a drift widens the view.
-  let zoom = race.camMode === 'wide' ? 0.45 : 0.72;
-  if (race.camMode === 'chase' && p.drifting) zoom = 0.6;
-  const vw = w / zoom;
-  const vh = h / zoom;
-  const cx = p.x - vw / 2;
-  const cy = p.y - vh / 2;
-  ctx.save();
-  ctx.scale(zoom, zoom);
-  ctx.translate(-cx, -cy);
-  const view = { x: cx - 40, y: cy - 40, w: vw + 80, h: vh + 80 };
-  drawBackground(ctx, view);
-  drawTrack(ctx, nowMs);
-  drawHeadlights(ctx, race.cars);
-  drawMarks(ctx, race.marks);
-  drawParticles(ctx, race.particles);
-  const ordered = [...race.cars].sort((a, b) => (a.y - b.y));
-  for (const car of ordered) drawCar(ctx, car, nowMs);
-  drawScorePopups(ctx, race.scorePopups, nowMs);
-  drawTunnel(ctx);
-  ctx.restore();
-
-  // Rain: diagonal streaks across the whole frame.
-  if (race.weather === 'RAIN') {
-    ctx.strokeStyle = 'rgba(148,197,255,0.28)';
-    ctx.lineWidth = 1.5;
-    for (let i = 0; i < 60; i++) {
-      const rx = ((i * 173 + nowMs * 0.9) % (w + 80)) - 40;
-      const ry = (i * 97) % h;
-      ctx.beginPath();
-      ctx.moveTo(rx, ry);
-      ctx.lineTo(rx - 14, ry + 26);
-      ctx.stroke();
-    }
+    padMat.opacity = 0.55 + 0.35 * Math.sin(nowMs / 180);
+    rain.points.visible = race.weather === 'RAIN';
+    if (rain.points.visible) rain.update(camera.position.x, camera.position.z, dt);
+    marks.update(race.marks);
+    particles.update(race.particles);
+    renderer.render(scene, camera);
+    void w; void h;
   }
 
-  // Speed lines at high speed.
-  if (p.speed > 480 && race.phase === 'racing') {
-    ctx.strokeStyle = 'rgba(255,255,255,0.10)';
-    ctx.lineWidth = 2;
-    for (let i = 0; i < 10; i++) {
-      const a = (i / 10) * Math.PI * 2 + nowMs / 900;
-      const r0 = Math.min(w, h) * 0.42;
-      const r1 = r0 + 60 + (p.speed - 480) * 0.15;
-      ctx.beginPath();
-      ctx.moveTo(w / 2 + Math.cos(a) * r0, h / 2 + Math.sin(a) * r0);
-      ctx.lineTo(w / 2 + Math.cos(a) * r1, h / 2 + Math.sin(a) * r1);
-      ctx.stroke();
-    }
+  function resize(w, h) {
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
   }
 
-  if (race.phase === 'racing' || race.phase === 'countdown' || race.phase === 'finished') {
-    drawHUD(ctx, race, w, h, nowMs);
+  function project(x, y, z) {
+    const v = new THREE.Vector3(x, y, z).project(camera);
+    return { x: (v.x + 1) / 2, y: (1 - v.y) / 2, behind: v.z > 1 };
   }
-  if (race.phase === 'countdown') drawCountdown(ctx, race, w, h, nowMs);
-  if (race.phase === 'title' || race.phase === 'select') drawTitle(ctx, race, w, h, nowMs);
-  if (race.phase === 'finished' && race.results) drawResults(ctx, race, w, h);
+
+  return { render, resize, project, camera };
 }

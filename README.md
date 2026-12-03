@@ -6,6 +6,8 @@
 
 Ember Coast GP is a night race on a coastal circuit: three laps against three AI rivals that rubber-band to keep the field close, under headlights and neon. The slipstream is the game — ride a rival's air to go faster and refill nitrous, hold SPACE to burn it for +40 km/h, drift the hairpin for drift score. Three cars handle differently — Kestrel grips on soft tyres, Comet tops out fastest, Badger launches hardest — and tyre wear, a 40-second rain front, and two nitrous pads decide the gaps.
 
+Round 3 rebuilt the look in 3D: a close chase camera behind a car you can actually read, with three visually distinct cars built from three.js geometry — Kestrel's sleek open-wheel teal, Comet's dart-shaped canopy, Badger's blocky cabin — and the rivals each their own silhouette (Vex's bulky purple GT with a big spoiler, Mira's compact green bubble, Odo's long-nose grey prototype with a dorsal fin). The city glows beyond the neon track edges, rain falls in the wet phase, and the HUD keeps lap, speed, position, rival gaps, tyre, nitrous and drift score on screen at all times. Screenshots are staged from one deterministic race, so the numbers agree from shot to shot.
+
 ## Run it
 
 ```sh

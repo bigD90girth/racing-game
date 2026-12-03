@@ -1,6 +1,8 @@
 // Ember Coast GP — hand-in program (Node 22, standard library only). Copies game/
 // and screenshots/ from beside this file to /output and writes /output/dossier.json
-// with the vendored make.fun library, exactly as the kit requires. Outside the
+// with the vendored make.fun library, exactly as the kit requires. Round 3 is a
+// 3D chase-cam rebuild (three.js vendored as game/vendor/three.min.js); the
+// program itself is unchanged — it ships whatever game/ holds. Outside the
 // grader, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
@@ -20,7 +22,9 @@ mkdirSync(join(out, 'screenshots'), { recursive: true });
 if (existsSync(join(here, 'screenshots'))) cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
 
 // The scorer's caps (reference/gate.json): only text_max_bytes shapes the bytes;
-// the others refuse an entry the scorer would refuse.
+// the others refuse an entry the scorer would refuse. game/vendor/three.min.js
+// is the vendored three.js build: a *.min.js file, so the dossier lists it as
+// vendored and the transcript gate leaves it out of its count.
 const caps: DossierCaps = {
   text_max_bytes: 163840,
   screenshots: { max: 4, max_bytes: 262144 },

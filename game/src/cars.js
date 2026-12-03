@@ -11,28 +11,43 @@ import { TRACK, pointAt, nearestOnTrack, cornerSpeed, angleDiff } from './track.
 export const CAR_SPECS = [
   {
     id: 'kestrel', name: 'KESTREL', color: '#2dd4bf', dark: '#0f766e',
-    grip: 1.25, vmax: 560, accel: 430, brake: 700,
+    grip: 1.25, vmax: 560, accel: 430, brake: 700, skill: 1,
     shape: 'wedge', tyre: { grip: 1.12, wear: 2.0, name: 'SOFT' },
     blurb: 'Grip king — carries speed through corners, middling on the straight.',
+    // 3D body: sleek open-wheel single-seater — long pointed nose, exposed
+    // wheels, low wide rear wing, open cockpit.
+    body: { len: 36, wid: 19, h: 6, noseLen: 12, nose: 'point', wingW: 20, wingH: 1.2, wingY: 8, cabinLen: 10, cabinH: 3, wheelR: 4.6, wheels: 'exposed', fin: false },
   },
   {
     id: 'comet', name: 'COMET', color: '#f43f5e', dark: '#9f1239',
-    grip: 0.85, vmax: 660, accel: 360, brake: 620,
+    grip: 0.85, vmax: 660, accel: 360, brake: 620, skill: 1,
     shape: 'dart', tyre: { grip: 1.0, wear: 1.0, name: 'MEDIUM' },
     blurb: 'Top-speed monster — fastest on Ember Straight, fights every corner.',
+    // 3D body: dart — swept pointed nose, teardrop canopy, covered wheels,
+    // medium swept wing.
+    body: { len: 34, wid: 17, h: 7, noseLen: 9, nose: 'point', wingW: 16, wingH: 1.2, wingY: 7, cabinLen: 12, cabinH: 4, wheelR: 4.0, wheels: 'covered', fin: false },
   },
   {
     id: 'badger', name: 'BADGER', color: '#f59e0b', dark: '#92400e',
-    grip: 1.0, vmax: 520, accel: 540, brake: 760,
+    grip: 1.0, vmax: 520, accel: 540, brake: 760, skill: 1,
     shape: 'block', tyre: { grip: 0.95, wear: 0.5, name: 'HARD' },
     blurb: 'Launch rocket — quickest off the line and out of the hairpin.',
+    // 3D body: blocky muscle — tall boxy body, flat nose, big covered wheels,
+    // chunky high wing, tall cabin.
+    body: { len: 32, wid: 20, h: 9, noseLen: 5, nose: 'flat', wingW: 18, wingH: 1.6, wingY: 11, cabinLen: 11, cabinH: 5, wheelR: 4.8, wheels: 'covered', fin: false },
   },
 ];
 
 export const AI_SPECS = [
-  { id: 'vex', name: 'VEX', color: '#8b5cf6', dark: '#4c1d95', skill: 0.97, aggression: 1.0, shape: 'wedge', grip: 1.15, vmax: 580, accel: 450, brake: 700, tyre: { grip: 1.12, wear: 2.0, name: 'SOFT' } },
-  { id: 'mira', name: 'MIRA', color: '#84cc16', dark: '#3f6212', skill: 0.93, aggression: 0.85, shape: 'dart', grip: 1.0, vmax: 600, accel: 420, brake: 680, tyre: { grip: 1.0, wear: 1.0, name: 'MEDIUM' } },
-  { id: 'odo', name: 'ODO', color: '#94a3b8', dark: '#334155', skill: 0.89, aggression: 0.7, shape: 'block', grip: 0.9, vmax: 540, accel: 470, brake: 720, tyre: { grip: 0.95, wear: 0.5, name: 'HARD' } },
+  { id: 'vex', name: 'VEX', color: '#8b5cf6', dark: '#4c1d95', skill: 0.97, aggression: 1.0, shape: 'wedge', grip: 1.15, vmax: 580, accel: 450, brake: 700, tyre: { grip: 1.12, wear: 2.0, name: 'SOFT' },
+    // 3D body: bulky GT — widest body, flared arches, the biggest rear wing.
+    body: { len: 38, wid: 22, h: 8, noseLen: 7, nose: 'flat', wingW: 24, wingH: 1.6, wingY: 10, cabinLen: 12, cabinH: 4, wheelR: 4.6, wheels: 'covered', fin: false } },
+  { id: 'mira', name: 'MIRA', color: '#84cc16', dark: '#3f6212', skill: 0.93, aggression: 0.85, shape: 'dart', grip: 1.0, vmax: 600, accel: 420, brake: 680, tyre: { grip: 1.0, wear: 1.0, name: 'MEDIUM' },
+    // 3D body: compact — shortest car, tall bubble cabin, small wing.
+    body: { len: 30, wid: 17, h: 8, noseLen: 6, nose: 'point', wingW: 14, wingH: 1.0, wingY: 8, cabinLen: 10, cabinH: 6, wheelR: 4.0, wheels: 'covered', fin: false } },
+  { id: 'odo', name: 'ODO', color: '#94a3b8', dark: '#334155', skill: 0.89, aggression: 0.7, shape: 'block', grip: 0.9, vmax: 540, accel: 470, brake: 720, tyre: { grip: 0.95, wear: 0.5, name: 'HARD' },
+    // 3D body: long-nose prototype — the longest car, low cabin, dorsal fin.
+    body: { len: 42, wid: 18, h: 6, noseLen: 16, nose: 'point', wingW: 15, wingH: 1.0, wingY: 7, cabinLen: 9, cabinH: 3, wheelR: 4.2, wheels: 'covered', fin: true } },
 ];
 
 const CAR_LEN = 34;

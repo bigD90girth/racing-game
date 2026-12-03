@@ -219,10 +219,11 @@ export function stepRace(race, input, dt, nowMs) {
   race.marks = race.marks.filter((m) => m.life > 0);
 
   if (race.player.finished) {
-    // Let the field settle for a beat, then show results.
+    // Let the field settle for a beat, then show results. The settle is long
+    // enough for the last rival to cross the line, so the table is complete.
     const allDone = race.cars.every((c) => c.finished);
     const sinceFinish = nowMs - race.player.finishMs;
-    if (allDone || sinceFinish > 4000) finishRace(race, nowMs);
+    if (allDone || sinceFinish > 9000) finishRace(race, nowMs);
   }
 }
 
