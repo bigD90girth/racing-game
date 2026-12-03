@@ -2,8 +2,13 @@
 // and screenshots/ from beside this file to /output and writes /output/dossier.json
 // with the vendored make.fun library, exactly as the kit requires. Round 3 is a
 // 3D chase-cam rebuild (three.js vendored as game/vendor/three.min.js); the
-// program itself is unchanged — it ships whatever game/ holds. Outside the
+// program itself is unchanged — it ships whatever game/ holds. Round-3 fix pass:
+// wider drift camera, tail-threat panel, thinner smoke, marker cone removed,
+// live draft gap, staged 1st-place finish display. Outside the
 // grader, MAKEFUN_OUTPUT_DIR stands in for /output:
+//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+// (Fix pass verified: shots re-rendered in headless Chrome and read; main.ts run
+// twice byte-identical; see PLAN.md for the round-3 notes.)
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';

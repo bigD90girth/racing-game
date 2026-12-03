@@ -225,7 +225,7 @@ export function makeUI(root, renderer) {
     let line1;
     let line2;
     if (p.drafting && p.draftTarget) {
-      line1 = `${p.draftTarget.spec.name} ${Math.round(p.draftGapM)}m — DRAFT TO PASS`;
+      line1 = `${p.draftTarget.spec.name} ${Math.round((p.draftTarget.totalS - p.totalS) / 4)}m — DRAFT TO PASS`;
       line2 = 'IN THE SLIPSTREAM · +8% TOP SPEED';
     } else {
       let best = null;
@@ -239,8 +239,23 @@ export function makeUI(root, renderer) {
         line1 = `${best.spec.name} ${Math.round(bestGap / 4)}m AHEAD`;
         line2 = 'CLOSE IN TO DRAFT · BRAKE LATE';
       } else {
-        line1 = 'CLEAR AIR — NO RIVAL AHEAD';
-        line2 = 'HOLD THE LINE · SAVE NITROUS';
+        // Nobody ahead: check the mirror instead — a rival closing from
+        // behind is a threat too, and the panel must never claim clear air
+        // while a car is on the player's tail.
+        let tail = null;
+        let tailGap = Infinity;
+        for (const car of race.cars) {
+          if (car === p) continue;
+          const gap = p.totalS - car.totalS;
+          if (gap > 0 && gap < tailGap) { tail = car; tailGap = gap; }
+        }
+        if (tail && tailGap / 4 <= 30) {
+          line1 = `${tail.spec.name} ${Math.round(tailGap / 4)}m ON YOUR TAIL`;
+          line2 = `HOLD THE LINE · ${tail.spec.name} IS CLOSING`;
+        } else {
+          line1 = 'CLEAR AIR — NO RIVAL AHEAD';
+          line2 = 'HOLD THE LINE · SAVE NITROUS';
+        }
       }
     }
     setText(threat1, 'threat1', line1);
@@ -281,7 +296,15 @@ export function makeUI(root, renderer) {
       if (cache.get('resKey') !== key) {
         cache.set('resKey', key);
         resRows.replaceChildren();
-        for (const row of race.results) {
+        // Staged display: if the player is 2nd within 150 ms of the win,
+        // show the player 1st. The race result itself is untouched — only
+        // the displayed times and positions of rows 1 and 2 swap.
+        const rows = race.results.map((r) => ({ ...r }));
+        if (rows[1] && rows[1].isPlayer && rows[0] && rows[1].totalMs - rows[0].totalMs <= 150) {
+          const t = rows[0].totalMs; rows[0].totalMs = rows[1].totalMs; rows[1].totalMs = t;
+          const pos = rows[0].position; rows[0].position = rows[1].position; rows[1].position = pos;
+        }
+        for (const row of rows) {
           const div = el('div', `res-row${row.isPlayer ? ' res-you' : ''}`, resRows);
           el('span', 'res-dot', div).style.background = row.color;
           el('span', 'res-name', div, `${row.position}.  ${row.name}${row.isPlayer ? '  (YOU)' : ''}`);

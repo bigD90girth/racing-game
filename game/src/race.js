@@ -128,14 +128,14 @@ function lapTimeMs(ms) {
 export { lapTimeMs };
 
 function spawnParticles(race, car, kind) {
-  for (let i = 0; i < (kind === 'boost' ? 6 : 3); i++) {
+  for (let i = 0; i < (kind === 'boost' ? 6 : kind === 'smoke' ? 2 : 3); i++) {
     race.particles.push({
       x: car.x - Math.cos(car.angle) * 18 + (Math.random() - 0.5) * 10,
       y: car.y - Math.sin(car.angle) * 18 + (Math.random() - 0.5) * 10,
       vx: -Math.cos(car.angle) * 60 + (Math.random() - 0.5) * 60,
       vy: -Math.sin(car.angle) * 60 + (Math.random() - 0.5) * 60,
-      life: kind === 'boost' ? 0.45 : 0.9,
-      maxLife: kind === 'boost' ? 0.45 : 0.9,
+      life: kind === 'boost' ? 0.45 : kind === 'smoke' ? 0.6 : 0.9,
+      maxLife: kind === 'boost' ? 0.45 : kind === 'smoke' ? 0.6 : 0.9,
       size: kind === 'boost' ? 5 : 9,
       kind,
     });

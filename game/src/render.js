@@ -248,7 +248,7 @@ function makeParticles(scene) {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  const mat = new THREE.PointsMaterial({ size: 7, vertexColors: true, transparent: true, opacity: 0.75, depthWrite: false });
+  const mat = new THREE.PointsMaterial({ size: 7, vertexColors: true, transparent: true, opacity: 0.6, depthWrite: false });
   const points = new THREE.Points(geo, mat);
   points.frustumCulled = false;
   scene.add(points);
@@ -349,14 +349,9 @@ export function makeRenderer(canvas) {
   const marks = makeMarks(scene);
   const particles = makeParticles(scene);
 
-  // One mesh per car, plus a white chevron floating over the player's car.
+  // One mesh per car. (No marker cone over the player car: the white
+  // chevron read as a stray triangle from the chase camera.)
   const carMeshes = new Map();
-  const marker = new THREE.Mesh(
-    new THREE.ConeGeometry(2.5, 5, 4),
-    new THREE.MeshBasicMaterial({ color: 0xf8fafc }),
-  );
-  marker.rotation.x = Math.PI; // tip pointing down at the player's car
-  scene.add(marker);
 
   // Title scene: the three player cars parked on the grid, orbited by the camera.
   const titleCars = CAR_SPECS.map((spec) => {
@@ -433,9 +428,9 @@ export function makeRenderer(canvas) {
       // behind in the hairpin, and at chase distance it fills the frame as
       // a flat slab — the wider shot shows the slide, the corner and the
       // rival behind as a car, not a wall.
-      const dist = p.drifting ? 65 : 44;
-      const height = p.drifting ? 30 : 21;
-      const lat = p.drifting ? 16 : 12;
+      const dist = p.drifting ? 88 : 44;
+      const height = p.drifting ? 38 : 21;
+      const lat = p.drifting ? 26 : 12;
       camPos.x = lerp(camPos.x, p.x - fx * dist + px * lat, 8);
       camPos.y = lerp(camPos.y, height, 8);
       camPos.z = lerp(camPos.z, p.y - fz * dist + pz * lat, 8);
@@ -488,14 +483,7 @@ export function makeRenderer(canvas) {
     } else {
       for (const car of race.cars) placeCarMesh(car, nowMs);
       chaseCamera(race, dt, nowMs, !!snap);
-      // Player marker: a small white chevron bobbing over the player's car
-      // while racing (hidden on the grid, where it would sit under the
-      // countdown lights).
-      marker.visible = race.phase === 'racing';
-      marker.position.set(race.player.x, 12 + Math.sin(nowMs / 240) * 1, race.player.y);
-      marker.rotation.y = nowMs / 500;
     }
-    if (inTitle) marker.visible = false;
 
     padMat.opacity = 0.55 + 0.35 * Math.sin(nowMs / 180);
     rain.points.visible = race.weather === 'RAIN';
