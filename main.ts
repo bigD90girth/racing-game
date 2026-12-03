@@ -4,11 +4,16 @@
 // 3D chase-cam rebuild (three.js vendored as game/vendor/three.min.js); the
 // program itself is unchanged — it ships whatever game/ holds. Round-3 fix pass:
 // wider drift camera, tail-threat panel, thinner smoke, marker cone removed,
-// live draft gap, staged 1st-place finish display. Outside the
+// live draft gap, staged 1st-place finish display. Round-4 environment pass:
+// GP circuit atmosphere around the track — grandstand + crowd, pit building,
+// start gantry, floodlights, tyre stacks, fencing, flags, billboards
+// (game/src/environment.js); race systems and shot numbers untouched. Outside the
 // grader, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 // (Fix pass verified: shots re-rendered in headless Chrome and read; main.ts run
-// twice byte-identical; see PLAN.md for the round-3 notes.)
+// twice byte-identical; see PLAN.md for the round-3 notes. Environment pass
+// verified the same way: all 4 shots re-rendered and read, main.ts twice
+// byte-identical; see PLAN.md for the round-4 notes.)
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';

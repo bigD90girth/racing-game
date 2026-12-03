@@ -8,6 +8,7 @@
 import * as THREE from 'three';
 import { TRACK, pointAt } from './track.js';
 import { buildCarMesh } from './carmodels.js';
+import { buildEnvironment } from './environment.js';
 import { CAR_SPECS } from './cars.js';
 
 function mulberry32(seed) {
@@ -329,6 +330,9 @@ export function makeRenderer(canvas) {
   scene.add(buildGroundDetail());
   scene.add(buildCity());
   scene.add(buildTunnel());
+  // GP circuit atmosphere: grandstand + crowd, pit building, start gantry,
+  // floodlights, tyre stacks, fencing, flags and billboards (environment.js).
+  scene.add(buildEnvironment());
 
   // Nitrous pads: pulsing cyan chevrons on the racing line.
   const padMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.7, side: THREE.DoubleSide });

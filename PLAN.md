@@ -47,3 +47,24 @@ Numbers agree across shots (tyre only falls, drift only rises, rain countdown on
 - Gate limits: no network refs, no eval/new Function, no service worker/cookie.
 - Repo: main.ts revised in ≥2 edit messages, README keeps 3 live badges, remote HEAD == commit.
 - Do NOT bundle/check/submit (parent does). Handover: commit sha + per-shot description.
+
+## Round 4 — circuit environment (2026-12-04, hand-over ~01:00 WIB)
+- New file game/src/environment.js (own code, three.js primitives only):
+  grandstand + instanced crowd (600 bodies, 8 shirt colours) + EMBER COAST GP
+  fascia on the start straight; pit building with lit windows; start gantry
+  (checkered strip + EMBER COAST GP canvas banner); 9 floodlights with glow
+  cones + light pools; tyre stacks at hairpin + S-curves runoffs (plus explicit
+  stacks at the hairpin entry, s 3280-3520, where the drift shot looks);
+  catch fencing along the straight to s 1100; corner flags (incl. checkered
+  start-line flag); billboards KESTREL / VEX / MIRA / NITROUS +40.
+- Race systems, HUD numbers and the staged race untouched. Verified by
+  reading all 4 shots (headless Chrome, 1280x720, __shotReady): shot 1 crowd
+  + gantry + pit building read; shot 2 MIRA billboard + floodlight + fencing
+  read; shot 3 tyre stacks + floodlight cone/pool read; shot 4 purple
+  S-curves flag (the finish frame parks at s ~1659, not at the line — the
+  player keeps driving after the flag, so the start-line furniture is out of
+  that frame; the results table dominates it). Numbers hold in all 4 shots.
+- Known: the big dark slab on the left of shot 2 is a pre-existing city block
+  (player at s 894, pit building at s 60-360 is behind the camera), not the
+  pit building. The VEX purple slab in shot 3 is the round-3 known issue
+  (rival fills the bottom ~20%, panel now explains it).
