@@ -87,16 +87,25 @@ export const TRACK = {
   bridgeTo: 0.56 * length,
 };
 
-/** Sample at arc length s (wraps). */
+/** Sample at arc length s (wraps). Samples are NOT evenly spaced in arc length
+ * (the control points are uneven), so this binary-searches the samples' true
+ * arc-length field instead of assuming a linear index — otherwise a placed car
+ * lands hundreds of units from its claimed s. */
 export function pointAt(s) {
   const n = samples.length;
   const wrapped = ((s % length) + length) % length;
-  const idx = (wrapped / length) * n;
-  const i0 = Math.floor(idx) % n;
+  let lo = 0;
+  let hi = n - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (samples[mid].s <= wrapped) lo = mid; else hi = mid - 1;
+  }
+  const i0 = lo;
   const i1 = (i0 + 1) % n;
-  const f = idx - Math.floor(idx);
   const a = samples[i0];
   const b = samples[i1];
+  const segLen = (i1 === 0 ? length - a.s : b.s - a.s) || 1;
+  const f = Math.max(0, Math.min(1, (wrapped - a.s) / segLen));
   return {
     x: a.x + (b.x - a.x) * f,
     y: a.y + (b.y - a.y) * f,
@@ -122,6 +131,8 @@ export function angleDiff(b, a) {
 export function nearestOnTrack(x, y, hint) {
   const n = samples.length;
   const span = 40;
+  if (!Number.isFinite(hint)) hint = 0;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return { s: 0, lateral: 0, index: hint, dist: Infinity };
   let best = -1;
   let bestD2 = Infinity;
   for (let k = -span; k <= span; k++) {
@@ -131,6 +142,7 @@ export function nearestOnTrack(x, y, hint) {
     const d2 = dx * dx + dy * dy;
     if (d2 < bestD2) { bestD2 = d2; best = i; }
   }
+  if (best < 0) best = 0;
   const p = samples[best];
   const q = samples[(best + 1) % n];
   const tx = q.x - p.x;

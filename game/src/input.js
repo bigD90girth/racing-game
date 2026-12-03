@@ -5,7 +5,8 @@ export function makeInput() {
   const keys = new Set();
   const state = {
     throttle: 0, brake: 0, steer: 0,
-    enterPressed: false, restartPressed: false,
+    enterPressed: false, restartPressed: false, respawnPressed: false,
+    nitroHeld: false, camToggle: false,
     clickX: -1, clickY: -1, clickConsumed: true,
   };
 
@@ -22,12 +23,15 @@ export function makeInput() {
   window.addEventListener('keydown', (e) => {
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
     if (e.code === 'Enter') state.enterPressed = true;
-    if (e.code === 'KeyR') state.restartPressed = true;
+    if (e.code === 'KeyR') { state.restartPressed = true; state.respawnPressed = true; }
+    if (e.code === 'KeyC') state.camToggle = true;
+    if (e.code === 'Space') state.nitroHeld = true;
     keys.add(e.code);
     refresh();
   });
   window.addEventListener('keyup', (e) => {
     keys.delete(e.code);
+    if (e.code === 'Space') state.nitroHeld = false;
     refresh();
   });
   window.addEventListener('blur', () => { keys.clear(); refresh(); });

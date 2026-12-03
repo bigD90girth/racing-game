@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/best-racing-game-20261202-2000/bigD90girth/racing-game/rank.svg)](https://make.fun/bounty/best-racing-game-20261202-2000/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-racing-game-20261202-2000)
 [![reward](https://make.fun/badge/best-racing-game-20261202-2000/bigD90girth/racing-game/reward.svg)](https://make.fun/bounty/best-racing-game-20261202-2000?utm_source=github&utm_medium=readme&utm_campaign=best-racing-game-20261202-2000)
 
-Ember Coast GP is a top-down 2D racer: three laps around a coastal circuit with a hairpin, S-curves, a tunnel and a bridge, against three AI rivals that rubber-band to keep the field close. Three cars handle differently — Kestrel grips, Comet tops out fastest, Badger launches hardest — and boost pads, drift marks and off-track slowdown decide the gaps.
+Ember Coast GP is a night race on a coastal circuit: three laps against three AI rivals that rubber-band to keep the field close, under headlights and neon. The slipstream is the game — ride a rival's air to go faster and refill nitrous, hold SPACE to burn it for +40 km/h, drift the hairpin for drift score. Three cars handle differently — Kestrel grips on soft tyres, Comet tops out fastest, Badger launches hardest — and tyre wear, a 40-second rain front, and two nitrous pads decide the gaps.
 
 ## Run it
 

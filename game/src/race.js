@@ -20,6 +20,14 @@ export function makeRace(carSpecId) {
     raceStartMs: 0,
     elapsedMs: 0,
     results: null,
+    // Weather arc: dry for the first 40 seconds, then rain cuts grip 15%.
+    weather: 'DRY',
+    weatherGrip: 1,
+    rainAtMs: 0,
+    // Camera: chase (close) or wide (shows the sector); C toggles.
+    camMode: 'chase',
+    // Floating "DRIFT +240" popups the renderer draws in world space.
+    scorePopups: [],
     // Tyre marks and particles the renderer draws; the race owns their lifetime.
     marks: [],
     particles: [],
@@ -30,7 +38,8 @@ export function makeRace(carSpecId) {
 export function startCountdown(race, nowMs) {
   race.phase = 'countdown';
   race.countdownStartMs = nowMs;
-  const grid = [race.player, ...race.cars.slice(1)];
+  // The player starts at the back of the grid — the field is ahead to chase down.
+  const grid = [...race.cars.slice(1), race.player];
   grid.forEach((car, i) => placeOnGrid(car, i, 0));
   race.player.lapStartMs = nowMs + COUNTDOWN_MS;
   race.cars.forEach((c) => { c.lapStartMs = nowMs + COUNTDOWN_MS; c.lap = 1; });
@@ -42,6 +51,51 @@ export function startCountdown(race, nowMs) {
 export function beginRace(race, nowMs) {
   race.phase = 'racing';
   race.raceStartMs = nowMs;
+  race.weather = 'DRY';
+  race.weatherGrip = 1;
+  race.rainAtMs = nowMs + 40000;
+}
+
+/** Respawn: back on the centreline at the current lap position, +3 s penalty. */
+export function respawnPlayer(race, nowMs) {
+  const p = race.player;
+  const at = pointAt(p.s);
+  p.x = at.x;
+  p.y = at.y;
+  p.angle = at.angle;
+  p.speed = 0;
+  p.lateral = 0;
+  p.slideX = 0;
+  p.slideY = 0;
+  p.driftChain = 0;
+  p.lapStartMs += 3000;
+}
+
+/** Seconds until the rain arrives, or 0 once it is raining. */
+export function rainInSeconds(race, nowMs) {
+  if (race.weather === 'RAIN') return 0;
+  if (!race.raceStartMs) return 40; // the front arrives 40 s into the race
+  return Math.max(0, Math.ceil((race.rainAtMs - nowMs) / 1000));
+}
+
+/**
+ * Slipstream: a car within 160 world units (≈40 m) behind a rival, on a similar
+ * line, rides that rival's air. Returns the draft strength 0..1 and the gap in
+ * metres to the car ahead, or 0 when nobody is close enough to draft.
+ */
+export function draftFor(car, cars) {
+  let best = null;
+  let bestGap = Infinity;
+  for (const other of cars) {
+    if (other === car) continue;
+    const gap = other.totalS - car.totalS;
+    if (gap > 0 && gap <= 160 && gap < bestGap && Math.abs(other.lateral - car.lateral) < 45) {
+      best = other;
+      bestGap = gap;
+    }
+  }
+  if (!best) return { draft: 0, gapM: 0, target: null };
+  return { draft: 1, gapM: bestGap / 4, target: best };
 }
 
 export function finishRace(race, nowMs) {
@@ -59,6 +113,7 @@ export function finishRace(race, nowMs) {
     isPlayer: car.isPlayer,
     totalMs: car.finished ? car.finishMs - race.raceStartMs : null,
     bestLapMs: car.bestLapMs || null,
+    driftScore: Math.round(car.driftScore),
   }));
 }
 
@@ -97,9 +152,27 @@ export function stepRace(race, input, dt, nowMs) {
   if (race.phase !== 'racing') return;
   race.elapsedMs = nowMs - race.raceStartMs;
 
+  // Weather arc: rain arrives 40 s into the race and cuts grip 15%.
+  if (race.weather === 'DRY' && nowMs >= race.rainAtMs) {
+    race.weather = 'RAIN';
+    race.weatherGrip = 0.85;
+  }
+
   for (const car of race.cars) {
-    const drive = car.isPlayer ? input : aiInput(car, race.player.totalS, dt);
+    const draft = draftFor(car, race.cars);
+    car.drafting = draft.draft > 0;
+    car.draftGapM = draft.gapM;
+    car.draftTarget = draft.target;
+    const base = car.isPlayer ? input : aiInput(car, race.player.totalS, dt);
+    const drive = {
+      throttle: base.throttle, brake: base.brake, steer: base.steer,
+      draft: draft.draft, weatherGrip: race.weatherGrip,
+      nitroHeld: car.isPlayer ? !!input.nitroHeld : false,
+    };
     const ev = stepCar(car, drive, dt, nowMs);
+    if (ev.driftBanked > 0) {
+      race.scorePopups.push({ x: car.x, y: car.y, text: `DRIFT +${ev.driftBanked}`, bornMs: nowMs });
+    }
     // Tyre marks: the rear wheels leave a dark trace while drifting.
     if (ev.drifted && nowMs - race.lastMarkMs > 34) {
       race.lastMarkMs = nowMs;
@@ -141,6 +214,7 @@ export function stepRace(race, input, dt, nowMs) {
     p.life -= dt;
   }
   race.particles = race.particles.filter((p) => p.life > 0);
+  race.scorePopups = race.scorePopups.filter((sp) => nowMs - sp.bornMs < 1200);
   for (const m of race.marks) m.life -= dt * 0.02;
   race.marks = race.marks.filter((m) => m.life > 0);
 

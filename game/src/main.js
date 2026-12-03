@@ -1,8 +1,8 @@
 // Ember Coast GP — entry point. The game loop, the state machine and the shot mode
-// for screenshots. Keyboard: Arrows/WASD drive, Enter starts, R races again.
+// for screenshots. Keyboard: Arrows/WASD drive, SPACE nitrous, C camera, R respawn.
 // Mouse: pick a car on the title screen.
 
-import { makeRace, startCountdown, stepRace } from './race.js';
+import { makeRace, startCountdown, stepRace, respawnPlayer } from './race.js';
 import { render } from './render.js';
 import { makeInput, takeClick } from './input.js';
 import { makeAudio } from './audio.js';
@@ -39,11 +39,11 @@ function carCardAt(x, y) {
   const w = window.innerWidth;
   const h = window.innerHeight;
   const cw = 250;
-  const ch = 150;
+  const ch = 176;
   const gap = 24;
   const total = cw * 3 + gap * 2;
   const x0 = (w - total) / 2;
-  const y0 = 210;
+  const y0 = 212;
   for (let i = 0; i < 3; i++) {
     const cx = x0 + i * (cw + gap);
     if (x >= cx && x <= cx + cw && y >= y0 && y <= y0 + ch) return CAR_SPECS[i];
@@ -83,6 +83,15 @@ function frame(nowMs) {
       }
     }
     if (race.phase === 'racing') {
+      if (input.respawnPressed) {
+        input.respawnPressed = false;
+        respawnPlayer(race, nowMs);
+        announce('Respawned on the track — 3 second penalty.');
+      }
+      if (input.camToggle) {
+        input.camToggle = false;
+        race.camMode = race.camMode === 'chase' ? 'wide' : 'chase';
+      }
       stepRace(race, input, dt, nowMs);
       audio.update(race.player.speed, race.player.drifting, true);
       if (race.player.finished && race.phase === 'finished') {
@@ -102,7 +111,11 @@ function frame(nowMs) {
     }
   } else {
     // Shot mode: the state is fixed; just keep the frame alive for the capture.
-    if (race.phase === 'racing') stepRace(race, { throttle: 0, brake: 0, steer: 0 }, 0, nowMs);
+    if (race.phase === 'racing') {
+      stepRace(race, { throttle: 0, brake: 0, steer: 0, nitroHeld: !!race.shotNitro }, 0, nowMs);
+      // Score popups are part of the shot; keep them from ageing out before capture.
+      for (const sp of race.scorePopups) sp.bornMs = nowMs;
+    }
   }
 
   render(ctx, race, window.innerWidth, window.innerHeight, nowMs);

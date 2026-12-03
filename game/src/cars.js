@@ -12,27 +12,27 @@ export const CAR_SPECS = [
   {
     id: 'kestrel', name: 'KESTREL', color: '#2dd4bf', dark: '#0f766e',
     grip: 1.25, vmax: 560, accel: 430, brake: 700,
-    shape: 'wedge',
+    shape: 'wedge', tyre: { grip: 1.12, wear: 2.0, name: 'SOFT' },
     blurb: 'Grip king — carries speed through corners, middling on the straight.',
   },
   {
     id: 'comet', name: 'COMET', color: '#f43f5e', dark: '#9f1239',
     grip: 0.85, vmax: 660, accel: 360, brake: 620,
-    shape: 'dart',
+    shape: 'dart', tyre: { grip: 1.0, wear: 1.0, name: 'MEDIUM' },
     blurb: 'Top-speed monster — fastest on Ember Straight, fights every corner.',
   },
   {
     id: 'badger', name: 'BADGER', color: '#f59e0b', dark: '#92400e',
     grip: 1.0, vmax: 520, accel: 540, brake: 760,
-    shape: 'block',
+    shape: 'block', tyre: { grip: 0.95, wear: 0.5, name: 'HARD' },
     blurb: 'Launch rocket — quickest off the line and out of the hairpin.',
   },
 ];
 
 export const AI_SPECS = [
-  { id: 'vex', name: 'VEX', color: '#8b5cf6', dark: '#4c1d95', skill: 0.97, aggression: 1.0, shape: 'wedge' },
-  { id: 'mira', name: 'MIRA', color: '#84cc16', dark: '#3f6212', skill: 0.93, aggression: 0.85, shape: 'dart' },
-  { id: 'odo', name: 'ODO', color: '#94a3b8', dark: '#334155', skill: 0.89, aggression: 0.7, shape: 'block' },
+  { id: 'vex', name: 'VEX', color: '#8b5cf6', dark: '#4c1d95', skill: 0.97, aggression: 1.0, shape: 'wedge', grip: 1.15, vmax: 580, accel: 450, brake: 700, tyre: { grip: 1.12, wear: 2.0, name: 'SOFT' } },
+  { id: 'mira', name: 'MIRA', color: '#84cc16', dark: '#3f6212', skill: 0.93, aggression: 0.85, shape: 'dart', grip: 1.0, vmax: 600, accel: 420, brake: 680, tyre: { grip: 1.0, wear: 1.0, name: 'MEDIUM' } },
+  { id: 'odo', name: 'ODO', color: '#94a3b8', dark: '#334155', skill: 0.89, aggression: 0.7, shape: 'block', grip: 0.9, vmax: 540, accel: 470, brake: 720, tyre: { grip: 0.95, wear: 0.5, name: 'HARD' } },
 ];
 
 const CAR_LEN = 34;
@@ -45,6 +45,10 @@ export function makeCar(spec, isPlayer) {
     speed: 0, slideX: 0, slideY: 0,
     s: 0, lateral: 0, trackIndex: 0,
     offTrack: false, boosting: false, drifting: false,
+    // Signature systems: slipstream draft, tyre wear, nitrous, drift score.
+    tyre: 100, nitro: 50, charging: false,
+    drafting: false, draftGapM: 0, draftTarget: null,
+    driftScore: 0, lapDriftScore: 0, driftChain: 0,
     lap: 1, totalS: 0, lastLapMs: 0, bestLapMs: 0, lapStartMs: 0,
     finished: false, finishMs: 0, position: 4,
     // AI state
@@ -67,17 +71,39 @@ export function placeOnGrid(car, slot, startS) {
   car.lateral = lat;
   car.trackIndex = p.index;
   car.lap = 1;
-  car.totalS = 0;
+  car.totalS = -slot * 26; // grid slots sit behind the start line
+  car.position = slot + 1; // grid position until the first step recomputes it
   car.finished = false;
 }
 
 /**
- * One physics step (dt seconds). input: {throttle 0..1, brake 0..1, steer -1..1}.
- * Returns events the race layer may need: {drifted, boosted, offTrack}.
+ * One physics step (dt seconds). input: {throttle 0..1, brake 0..1, steer -1..1,
+ * nitroHeld, draft 0..1, weatherGrip 0..1}. Returns events the race layer may
+ * need: {drifted, boosted, driftBanked}.
  */
 export function stepCar(car, input, dt, nowMs) {
   const spec = car.spec;
-  const events = { drifted: false, boosted: false };
+  const events = { drifted: false, boosted: false, driftBanked: 0 };
+
+  // Nitrous: hold SPACE to burn +40 km/h. The meter refills by drafting (+6%/s),
+  // drifting (+10%/s), or crossing a nitrous pad (+50%/s) — never by waiting.
+  if (input.nitroHeld && car.nitro > 0) {
+    car.nitro = Math.max(0, car.nitro - 25 * dt);
+    car.charging = true;
+  } else {
+    car.charging = false;
+  }
+  let refill = 2; // slow trickle so the meter is never dead forever
+  if (car.drafting) refill += 6;
+  if (car.drifting) refill += 10;
+  if (car.boosting) refill += 50; // nitrous pad
+  if (!car.charging) car.nitro = Math.min(100, car.nitro + refill * dt);
+
+  // Tyre wear: drifting and gravel eat the rubber; worn tyres lose grip.
+  // Base wear ≈3% a lap at race pace; soft compounds wear twice as fast.
+  const wearRate = (0.06 + (car.drifting ? 0.9 : 0) + (car.offTrack ? 0.6 : 0)) * spec.tyre.wear;
+  car.tyre = Math.max(20, car.tyre - wearRate * dt);
+  const tyreGrip = spec.tyre.grip * (1 - (100 - car.tyre) * 0.004);
   // Boost pads: a cyan strip on the racing line adds speed and a flame.
   car.boosting = false;
   for (const pad of TRACK.boostPads) {
@@ -90,7 +116,8 @@ export function stepCar(car, input, dt, nowMs) {
 
   const onRoad = Math.abs(car.lateral) <= TRACK.halfWidth;
   car.offTrack = !onRoad;
-  const gripScale = onRoad ? 1 : 0.45;
+  // Grip: road vs gravel, tyre compound + wear, and the weather.
+  const gripScale = (onRoad ? 1 : 0.45) * tyreGrip * (input.weatherGrip ?? 1);
 
   // Longitudinal: throttle, drag, brake, boost, off-road drag.
   let accel = 0;
@@ -98,26 +125,50 @@ export function stepCar(car, input, dt, nowMs) {
   if (input.brake > 0) accel -= spec.brake * input.brake;
   accel -= car.speed * 0.28; // drag grows with speed
   if (car.boosting) accel += 320;
+  if (car.charging) accel += 300;
+  // Slipstream: the air behind a rival is free speed.
+  if (input.draft) accel += spec.accel * 0.15 * input.draft;
   if (!onRoad) accel -= car.speed * 0.9; // grass and gravel eat speed
   car.speed += accel * dt;
-  const vmax = (car.boosting ? spec.vmax + 130 : spec.vmax) * (onRoad ? 1 : 0.55);
+  let vmax = spec.vmax * (onRoad ? 1 : 0.55);
+  if (car.boosting) vmax += 130;
+  if (car.charging) vmax += 95; // +40 km/h on the readout
+  if (input.draft) vmax *= 1 + 0.08 * input.draft;
   if (car.speed > vmax) car.speed = vmax;
   if (car.speed < 0) car.speed = 0;
 
   // Steering: turn rate scales with grip and falls off at very low speed.
+  // While drifting the car rotates slower — the slide, not the wheel, does the work.
   const steerAuthority = Math.min(1, car.speed / 140) * spec.grip * gripScale;
-  const turnRate = 2.6 * steerAuthority;
+  const turnRate = 2.2 * steerAuthority * (car.drifting ? 0.45 : 1);
   car.angle += input.steer * turnRate * dt * (car.speed > 1 ? 1 : 0);
 
-  // Drift: hard steering at speed builds a slide vector perpendicular to heading.
+  // Drift: hard steering at speed starts a slide; the slide itself keeps the
+  // drift alive while the driver counter-steers to hold it.
   const steerHard = Math.abs(input.steer) > 0.75 && car.speed > 300;
-  car.drifting = steerHard && onRoad;
-  if (car.drifting) {
-    const perp = input.steer > 0 ? 1 : -1;
+  const slideMag = Math.hypot(car.slideX, car.slideY);
+  car.drifting = (steerHard || slideMag > 25) && onRoad && car.speed > 200;
+  if (steerHard && onRoad) {
+    // The tail steps OUT: the slide pushes opposite the steering direction, so
+    // the velocity keeps pointing down the road while the nose rotates.
+    const perp = input.steer > 0 ? -1 : 1;
     const slide = car.speed * 0.22 * dt;
-    car.slideX += -Math.sin(car.angle) * perp * slide * 8;
-    car.slideY += Math.cos(car.angle) * perp * slide * 8;
+    car.slideX += -Math.sin(car.angle) * perp * slide * 5.5;
+    car.slideY += Math.cos(car.angle) * perp * slide * 5.5;
+  }
+  if (car.drifting) {
+    // Drift score: points accrue while the slide holds, banked when it ends.
+    car.driftChain += car.speed * dt * 0.5;
     events.drifted = true;
+  } else if (car.driftChain >= 25) {
+    // Bank the chain only when it was a real slide, not a wobble.
+    const banked = Math.round(car.driftChain);
+    car.driftScore += banked;
+    car.lapDriftScore += banked;
+    events.driftBanked = banked;
+    car.driftChain = 0;
+  } else {
+    car.driftChain = 0;
   }
   // Slide decays; velocity is heading * speed + slide.
   const decay = Math.exp(-3.2 * dt);

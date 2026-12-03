@@ -3,7 +3,7 @@
 // readable and the screenshots read at a glance when shrunk.
 
 import { TRACK, pointAt, sectorAt, angleDiff } from './track.js';
-import { TOTAL_LAPS, countdownLights, lapTimeMs } from './race.js';
+import { TOTAL_LAPS, countdownLights, lapTimeMs, rainInSeconds } from './race.js';
 import { CAR_SPECS, CAR_LEN, CAR_WID } from './cars.js';
 
 // Seeded speckles for the grass, fixed so every render looks the same.
@@ -56,30 +56,60 @@ function roundRect(ctx, x, y, w, h, r) {
 }
 
 function drawBackground(ctx, view) {
-  ctx.fillStyle = '#1d3320';
+  // Night circuit: dark ground, a lit city grid, the north lake and south-east sea.
+  ctx.fillStyle = '#0a0f1c';
   ctx.fillRect(view.x, view.y, view.w, view.h);
-  // North lake and the south-east sea give the coast its shape.
-  ctx.fillStyle = '#164e63';
+  // City blocks: dark rooftops with tiny lit windows (seeded, so every render matches).
+  for (const b of CITY_BLOCKS) {
+    if (b.x < view.x - 60 || b.x > view.x + view.w + 60 || b.y < view.y - 60 || b.y > view.y + view.h + 60) continue;
+    ctx.fillStyle = '#111827';
+    ctx.fillRect(b.x, b.y, b.w, b.h);
+    ctx.fillStyle = b.lit;
+    for (const win of b.windows) ctx.fillRect(b.x + win[0], b.y + win[1], 3, 3);
+  }
+  // North lake and the south-east sea, dark water with a neon rim.
+  ctx.fillStyle = '#0b1e33';
   ctx.beginPath(); ctx.ellipse(1050, 120, 620, 150, 0, 0, Math.PI * 2); ctx.fill();
   ctx.beginPath(); ctx.ellipse(2100, 1560, 420, 220, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(34,211,238,0.25)';
+  ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.ellipse(1050, 120, 620, 150, 0, 0, Math.PI * 2); ctx.stroke();
   ctx.fillStyle = '#c2a15a';
   ctx.beginPath(); ctx.ellipse(2100, 1560, 380, 180, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = '#164e63';
+  ctx.fillStyle = '#0b1e33';
   ctx.beginPath(); ctx.ellipse(2100, 1560, 340, 150, 0, 0, Math.PI * 2); ctx.fill();
   for (const sp of SPECKLES) {
     if (sp.x < view.x - 10 || sp.x > view.x + view.w + 10 || sp.y < view.y - 10 || sp.y > view.y + view.h + 10) continue;
-    ctx.fillStyle = sp.shade > 0.5 ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.12)';
+    ctx.fillStyle = sp.shade > 0.5 ? 'rgba(148,163,184,0.10)' : 'rgba(0,0,0,0.25)';
     ctx.beginPath(); ctx.arc(sp.x, sp.y, sp.r, 0, Math.PI * 2); ctx.fill();
   }
 }
 
+// Seeded city blocks with lit windows, fixed so every render looks the same.
+const CITY_BLOCKS = (() => {
+  const r = mulberry32(777);
+  const blocks = [];
+  const litColors = ['rgba(245,158,11,0.8)', 'rgba(34,211,238,0.7)', 'rgba(248,250,252,0.6)'];
+  for (let i = 0; i < 46; i++) {
+    const bw = 60 + r() * 130;
+    const bh = 50 + r() * 110;
+    const bx = TRACK.minX + r() * (TRACK.maxX - TRACK.minX - bw);
+    const by = TRACK.minY + r() * (TRACK.maxY - TRACK.minY - bh);
+    const windows = [];
+    const nw = Math.floor(r() * 6);
+    for (let k = 0; k < nw; k++) windows.push([8 + r() * (bw - 16), 8 + r() * (bh - 16)]);
+    blocks.push({ x: bx, y: by, w: bw, h: bh, lit: litColors[Math.floor(r() * litColors.length)], windows });
+  }
+  return blocks;
+})();
+
 function drawTrack(ctx, nowMs) {
-  // Asphalt ribbon.
+  // Asphalt ribbon, dark for the night race.
   tracePath(ctx, RIBBON.left.concat([...RIBBON.right].reverse()));
-  ctx.fillStyle = '#3a3f46';
+  ctx.fillStyle = '#232833';
   ctx.fill();
   // Centre dashes.
-  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.strokeStyle = 'rgba(255,255,255,0.28)';
   ctx.lineWidth = 3;
   ctx.setLineDash([26, 34]);
   ctx.beginPath();
@@ -88,11 +118,17 @@ function drawTrack(ctx, nowMs) {
   ctx.closePath();
   ctx.stroke();
   ctx.setLineDash([]);
-  // Edge lines.
-  ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+  // Neon edge lines: cyan on the left, amber on the right — the circuit's identity.
+  ctx.save();
+  ctx.shadowBlur = 14;
+  ctx.shadowColor = '#22d3ee';
+  ctx.strokeStyle = '#22d3ee';
   ctx.lineWidth = 3;
   tracePath(ctx, RIBBON.left); ctx.stroke();
+  ctx.shadowColor = '#f59e0b';
+  ctx.strokeStyle = '#f59e0b';
   tracePath(ctx, RIBBON.right); ctx.stroke();
+  ctx.restore();
   // Kerbs on the corners: alternating red/white blocks along the outer edge.
   for (let i = 0; i < TRACK.samples.length; i += 2) {
     const p = TRACK.samples[i];
@@ -121,7 +157,7 @@ function drawTrack(ctx, nowMs) {
     ctx.lineTo(p.x - nx * TRACK.halfWidth, p.y - ny * TRACK.halfWidth);
     ctx.stroke();
   }
-  // Boost pads: cyan chevrons on the racing line.
+  // Nitrous pads: cyan chevrons on the racing line — crossing one refills nitrous.
   for (const pad of TRACK.boostPads) {
     const pulse = 0.55 + 0.35 * Math.sin(nowMs / 180);
     for (let k = -1; k <= 1; k++) {
@@ -148,6 +184,45 @@ function drawTrack(ctx, nowMs) {
     }
   }
   ctx.restore();
+}
+
+function drawHeadlights(ctx, cars) {
+  // Each car throws a cone of light ahead of it — the night race reads at a glance.
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for (const car of cars) {
+    const nx = Math.cos(car.angle);
+    const ny = Math.sin(car.angle);
+    const px = -ny;
+    const py = nx;
+    const len = 200;
+    const spread = 46;
+    const grad = ctx.createLinearGradient(car.x, car.y, car.x + nx * len, car.y + ny * len);
+    grad.addColorStop(0, 'rgba(254,243,199,0.20)');
+    grad.addColorStop(1, 'rgba(254,243,199,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(car.x + nx * 16 + px * 8, car.y + ny * 16 + py * 8);
+    ctx.lineTo(car.x + nx * len + px * spread, car.y + ny * len + py * spread);
+    ctx.lineTo(car.x + nx * len - px * spread, car.y + ny * len - py * spread);
+    ctx.lineTo(car.x + nx * 16 - px * 8, car.y + ny * 16 - py * 8);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawScorePopups(ctx, popups, nowMs) {
+  // Floating "DRIFT +240" texts where the slide ended.
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (const sp of popups) {
+    const age = (nowMs - sp.bornMs) / 1200;
+    if (age >= 1) continue;
+    ctx.fillStyle = `rgba(34,211,238,${1 - age})`;
+    ctx.font = 'bold 22px sans-serif';
+    ctx.fillText(sp.text, sp.x, sp.y - age * 46);
+  }
 }
 
 function drawMarks(ctx, marks) {
@@ -265,52 +340,143 @@ function drawHUD(ctx, race, w, h, nowMs) {
   const p = race.player;
   const speedKmh = Math.round(p.speed * 0.42);
   ctx.textBaseline = 'middle';
-  // Left: lap + sector.
+  // Left: lap + sector + the weather arc.
   ctx.fillStyle = 'rgba(10,14,20,0.82)';
-  roundRect(ctx, 14, 12, 250, 64, 10); ctx.fill();
+  roundRect(ctx, 14, 12, 270, 88, 10); ctx.fill();
   ctx.fillStyle = '#f59e0b';
   ctx.font = 'bold 26px sans-serif'; ctx.textAlign = 'left';
   ctx.fillText(`LAP ${Math.min(p.lap, TOTAL_LAPS)}/${TOTAL_LAPS}`, 28, 34);
   ctx.fillStyle = '#e2e8f0';
   ctx.font = 'bold 13px sans-serif';
   ctx.fillText(sectorAt(p.s), 28, 60);
-  // Centre: position.
+  ctx.fillStyle = race.weather === 'RAIN' ? '#38bdf8' : '#94a3b8';
+  ctx.font = 'bold 13px sans-serif';
+  ctx.fillText(race.weather === 'RAIN' ? 'RAIN — GRIP -15%' : `RAIN IN ${rainInSeconds(race, nowMs)}s`, 28, 82);
+  // Centre: position + the gap to the car ahead + camera mode.
   ctx.fillStyle = 'rgba(10,14,20,0.82)';
-  roundRect(ctx, w / 2 - 70, 12, 140, 64, 10); ctx.fill();
+  roundRect(ctx, w / 2 - 90, 12, 180, 88, 10); ctx.fill();
   ctx.fillStyle = '#f8fafc';
   ctx.font = 'bold 30px sans-serif'; ctx.textAlign = 'center';
   ctx.fillText(positionWord(p.position), w / 2, 36);
   ctx.fillStyle = '#94a3b8';
   ctx.font = 'bold 12px sans-serif';
-  ctx.fillText('OF 4  •  3 LAPS', w / 2, 60);
-  // Right: speed.
+  ctx.fillText(`OF 4  •  3 LAPS  •  CAM ${race.camMode === 'wide' ? 'WIDE' : 'CHASE'}`, w / 2, 60);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = 'bold 13px sans-serif';
+  ctx.fillText(gapLine(race), w / 2, 82);
+  // Right: speed + tyre wear.
   ctx.fillStyle = 'rgba(10,14,20,0.82)';
-  roundRect(ctx, w - 264, 12, 250, 64, 10); ctx.fill();
-  ctx.fillStyle = p.boosting ? '#22d3ee' : '#f8fafc';
+  roundRect(ctx, w - 284, 12, 270, 88, 10); ctx.fill();
+  ctx.fillStyle = p.boosting || p.charging ? '#22d3ee' : '#f8fafc';
   ctx.font = 'bold 30px sans-serif'; ctx.textAlign = 'right';
-  ctx.fillText(`${speedKmh}`, w - 66, 36);
+  ctx.fillText(`${speedKmh}`, w - 86, 36);
   ctx.fillStyle = '#94a3b8';
   ctx.font = 'bold 13px sans-serif';
-  ctx.fillText('km/h', w - 28, 38);
+  ctx.fillText('km/h', w - 48, 38);
+  if (p.drafting) {
+    ctx.fillStyle = '#22d3ee';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.fillText('DRAFT +8%', w - 48, 58);
+  }
   ctx.fillStyle = '#334155';
-  roundRect(ctx, w - 250, 58, 222, 8, 4); ctx.fill();
-  ctx.fillStyle = p.boosting ? '#22d3ee' : '#f59e0b';
-  roundRect(ctx, w - 250, 58, 222 * Math.min(1, p.speed / 660), 8, 4); ctx.fill();
-  // Best lap, bottom-right.
+  roundRect(ctx, w - 270, 58, 130, 8, 4); ctx.fill();
+  ctx.fillStyle = p.boosting || p.charging ? '#22d3ee' : '#f59e0b';
+  roundRect(ctx, w - 270, 58, 130 * Math.min(1, p.speed / 660), 8, 4); ctx.fill();
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'left';
+  const tyreColor = p.tyre > 60 ? '#4ade80' : p.tyre > 40 ? '#f59e0b' : '#ef4444';
+  ctx.fillStyle = tyreColor;
+  ctx.fillText(`TYRE ${Math.round(p.tyre)}%`, w - 270, 82);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.fillText(`DRIFT ${Math.round(p.driftScore)}`, w - 170, 82);
+  // Nitrous meter: hold SPACE to burn +40 km/h; draft and drift refill it.
+  ctx.fillStyle = 'rgba(10,14,20,0.82)';
+  roundRect(ctx, w - 284, 108, 270, 52, 10); ctx.fill();
+  ctx.fillStyle = '#22d3ee';
+  ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'left';
+  ctx.fillText(`NITROUS ${Math.round(p.nitro)}%`, w - 270, 126);
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'right';
+  ctx.fillText('HOLD SPACE +40 km/h', w - 28, 126);
+  ctx.fillStyle = '#334155';
+  roundRect(ctx, w - 270, 140, 242, 8, 4); ctx.fill();
+  ctx.fillStyle = '#22d3ee';
+  roundRect(ctx, w - 270, 140, 242 * (p.nitro / 100), 8, 4); ctx.fill();
+  // Best lap, bottom-right above the threat panel.
   if (p.bestLapMs) {
     ctx.fillStyle = 'rgba(10,14,20,0.72)';
-    roundRect(ctx, w - 214, h - 48, 200, 34, 8); ctx.fill();
+    roundRect(ctx, w - 214, h - 148, 200, 34, 8); ctx.fill();
     ctx.fillStyle = '#e2e8f0';
     ctx.font = 'bold 14px sans-serif'; ctx.textAlign = 'right';
-    ctx.fillText(`BEST LAP ${lapTimeMs(p.bestLapMs)}`, w - 28, h - 30);
+    ctx.fillText(`BEST LAP ${lapTimeMs(p.bestLapMs)}`, w - 28, h - 130);
   }
-  // Off-track warning.
+  // Threat panel: the rival ahead, its distance, and the move that beats it.
+  drawThreatPanel(ctx, race, w, h);
+  // Off-track warning + respawn hint.
   if (p.offTrack) {
     ctx.fillStyle = '#f59e0b';
     ctx.font = 'bold 18px sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText('OFF TRACK — SLOWING', w / 2, 100);
+    ctx.fillText('OFF TRACK — SLOWING · R TO RESPAWN (+3s)', w / 2, 124);
   }
   drawMinimap(ctx, race, w, h);
+}
+
+/** Gap to the car ahead of the player, in metres — or LEADING. */
+function gapLine(race) {
+  const p = race.player;
+  let best = null;
+  let bestGap = Infinity;
+  for (const car of race.cars) {
+    if (car === p) continue;
+    const gap = car.totalS - p.totalS;
+    if (gap > 0 && gap < bestGap) { best = car; bestGap = gap; }
+  }
+  if (!best) return 'LEADING THE RACE';
+  return `AHEAD ${best.spec.name} ${Math.round(bestGap / 4)}m`;
+}
+
+/** Threat panel (bottom-right): nearest rival, distance, and the move that beats it. */
+function drawThreatPanel(ctx, race, w, h) {
+  const p = race.player;
+  const panelW = 320;
+  const panelH = 78;
+  const x0 = w - panelW - 14;
+  const y0 = h - panelH - 14;
+  ctx.fillStyle = 'rgba(10,14,20,0.85)';
+  roundRect(ctx, x0, y0, panelW, panelH, 10); ctx.fill();
+  ctx.strokeStyle = p.drafting ? '#22d3ee' : '#f59e0b';
+  ctx.lineWidth = 2;
+  roundRect(ctx, x0, y0, panelW, panelH, 10); ctx.stroke();
+  let line1;
+  let line2;
+  if (p.drafting && p.draftTarget) {
+    line1 = `${p.draftTarget.spec.name} ${Math.round(p.draftGapM)}m — DRAFT TO PASS`;
+    line2 = 'IN THE SLIPSTREAM · +8% TOP SPEED';
+  } else {
+    let best = null;
+    let bestGap = Infinity;
+    for (const car of race.cars) {
+      if (car === p) continue;
+      const gap = car.totalS - p.totalS;
+      if (gap > 0 && gap < bestGap) { best = car; bestGap = gap; }
+    }
+    if (best) {
+      line1 = `${best.spec.name} ${Math.round(bestGap / 4)}m AHEAD`;
+      line2 = 'CLOSE IN TO DRAFT · BRAKE LATE';
+    } else {
+      line1 = 'CLEAR AIR — NO RIVAL AHEAD';
+      line2 = 'HOLD THE LINE · SAVE NITROUS';
+    }
+  }
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 15px sans-serif'; ctx.textAlign = 'left';
+  ctx.fillText(line1, x0 + 14, y0 + 20);
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = 'bold 12px sans-serif';
+  ctx.fillText(line2, x0 + 14, y0 + 42);
+  ctx.fillStyle = '#22d3ee';
+  ctx.font = 'bold 12px sans-serif';
+  ctx.fillText('DRAFT + DRIFT REFILL NITROUS', x0 + 14, y0 + 64);
 }
 
 function drawMinimap(ctx, race, w, h) {
@@ -358,16 +524,20 @@ function drawCountdown(ctx, race, w, h, nowMs) {
   ctx.fillRect(0, 0, w, h);
   ctx.fillStyle = '#f8fafc';
   ctx.font = 'bold 34px sans-serif'; ctx.textAlign = 'center';
-  ctx.fillText(lights >= 4 ? 'GO!' : 'GET READY', w / 2, h / 2 - 90);
+  ctx.fillText(lights >= 4 ? 'GO!' : 'GET READY', w / 2, h / 2 - 180);
   for (let i = 0; i < 3; i++) {
     const cx = w / 2 + (i - 1) * 74;
     ctx.fillStyle = '#1e293b';
-    ctx.beginPath(); ctx.arc(cx, h / 2 - 20, 28, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(cx, h / 2 - 120, 28, 0, Math.PI * 2); ctx.fill();
     if (lights >= i + 1 && lights < 4) {
       ctx.fillStyle = '#ef4444';
-      ctx.beginPath(); ctx.arc(cx, h / 2 - 20, 21, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(cx, h / 2 - 120, 21, 0, Math.PI * 2); ctx.fill();
     }
   }
+  // The signature mechanic, written on the cover: ride the slipstream.
+  ctx.fillStyle = '#f59e0b';
+  ctx.font = 'bold 24px sans-serif';
+  ctx.fillText('RIDE THEIR AIR. THE SLIPSTREAM IS FREE SPEED.', w / 2, h / 2 - 60);
   if (lights >= 4) {
     ctx.fillStyle = '#22c55e';
     ctx.font = 'bold 64px sans-serif';
@@ -389,19 +559,23 @@ function drawTitle(ctx, race, w, h, nowMs) {
   ctx.fillStyle = 'rgba(8,12,10,0.62)';
   ctx.fillRect(0, 0, w, h);
   ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
   ctx.fillStyle = '#f59e0b';
   ctx.font = 'bold 64px sans-serif';
-  ctx.fillText('EMBER COAST GP', w / 2, 128);
+  ctx.fillText('EMBER COAST GP', w / 2, 116);
+  ctx.fillStyle = '#f59e0b';
+  ctx.font = 'bold 24px sans-serif';
+  ctx.fillText('RIDE THEIR AIR. THE SLIPSTREAM IS FREE SPEED.', w / 2, 152);
   ctx.fillStyle = '#e2e8f0';
-  ctx.font = '20px sans-serif';
-  ctx.fillText('Three laps around the coast. Brake early, drift the hairpin, own the straight.', w / 2, 168);
+  ctx.font = 'bold 16px sans-serif';
+  ctx.fillText('3 CARS  ·  5 SECTORS  ·  2 WEATHERS  ·  3 RIVALS  ·  3 LAPS  ·  2 NITROUS PADS  ·  NIGHT', w / 2, 182);
   // Car select cards.
   const cw = 250;
-  const ch = 150;
+  const ch = 176;
   const gap = 24;
   const total = cw * 3 + gap * 2;
   const x0 = (w - total) / 2;
-  const y0 = 210;
+  const y0 = 212;
   CAR_SPECS.forEach((spec, i) => {
     const x = x0 + i * (cw + gap);
     const selected = race.selectedSpec.id === spec.id;
@@ -428,17 +602,23 @@ function drawTitle(ctx, race, w, h, nowMs) {
     ctx.fillStyle = '#f8fafc';
     ctx.font = 'bold 20px sans-serif';
     ctx.fillText(spec.name, x + cw / 2, y0 + 92);
-    statBar(ctx, x + 18, y0 + 116, 130, 'GRIP', spec.grip / 1.3, spec.color);
-    statBar(ctx, x + 18, y0 + 136, 130, 'SPEED', spec.vmax / 680, spec.color);
-    statBar(ctx, x + 18, y0 + 156, 130, 'LAUNCH', spec.accel / 560, spec.color);
+    statBar(ctx, x + 18, y0 + 110, 130, 'GRIP', spec.grip / 1.3, spec.color);
+    statBar(ctx, x + 18, y0 + 128, 130, 'SPEED', spec.vmax / 680, spec.color);
+    statBar(ctx, x + 18, y0 + 146, 130, 'LAUNCH', spec.accel / 560, spec.color);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = 'bold 12px sans-serif';
+    ctx.textAlign = 'center';
+    const gripPct = Math.round((spec.tyre.grip - 1) * 100);
+    ctx.fillText(`${spec.tyre.name} TYRES ${gripPct >= 0 ? '+' : ''}${gripPct}% GRIP · WEAR ${spec.tyre.wear}x`, x + cw / 2, y0 + 166);
   });
   ctx.fillStyle = '#f8fafc';
   ctx.font = 'bold 18px sans-serif';
+  ctx.textAlign = 'center';
   const blink = Math.sin(nowMs / 300) > 0;
-  if (blink) ctx.fillText('Click a car, then press ENTER to race — Arrows / WASD to drive', w / 2, y0 + ch + 52);
+  if (blink) ctx.fillText('Click a car, then press ENTER — Arrows/WASD drive · SPACE nitrous · C camera · R respawn', w / 2, y0 + ch + 52);
   ctx.fillStyle = '#94a3b8';
   ctx.font = '15px sans-serif';
-  ctx.fillText('3 laps · 4 cars · boost pads on Ember Straight and Salt Bridge · rubber-band rivals keep it close', w / 2, y0 + ch + 84);
+  ctx.fillText('Draft a rival to refill nitrous. Drift hard for drift score. Rain arrives 40s in and cuts grip 15%.', w / 2, y0 + ch + 84);
 }
 
 function drawResults(ctx, race, w, h) {
@@ -470,7 +650,8 @@ function drawResults(ctx, race, w, h) {
     ctx.font = 'bold 16px sans-serif';
     const time = row.totalMs != null ? lapTimeMs(row.totalMs) : '—';
     const best = row.bestLapMs != null ? `BEST ${lapTimeMs(row.bestLapMs)}` : '';
-    ctx.fillText(`${time}   ${best}`, x0 + pw - 20, y + ph / 2 + 1);
+    const drift = row.driftScore != null ? `DRIFT ${row.driftScore}` : '';
+    ctx.fillText(`${time}   ${best}   ${drift}`, x0 + pw - 20, y + ph / 2 + 1);
   });
   ctx.fillStyle = '#f8fafc';
   ctx.font = 'bold 18px sans-serif'; ctx.textAlign = 'center';
@@ -480,7 +661,9 @@ function drawResults(ctx, race, w, h) {
 /** Main render entry: draws the world for the current race phase. */
 export function render(ctx, race, w, h, nowMs) {
   const p = race.player;
-  const zoom = 0.72;
+  // Camera: chase is close, wide shows the sector (C toggles); a drift widens the view.
+  let zoom = race.camMode === 'wide' ? 0.45 : 0.72;
+  if (race.camMode === 'chase' && p.drifting) zoom = 0.6;
   const vw = w / zoom;
   const vh = h / zoom;
   const cx = p.x - vw / 2;
@@ -491,12 +674,28 @@ export function render(ctx, race, w, h, nowMs) {
   const view = { x: cx - 40, y: cy - 40, w: vw + 80, h: vh + 80 };
   drawBackground(ctx, view);
   drawTrack(ctx, nowMs);
+  drawHeadlights(ctx, race.cars);
   drawMarks(ctx, race.marks);
   drawParticles(ctx, race.particles);
   const ordered = [...race.cars].sort((a, b) => (a.y - b.y));
   for (const car of ordered) drawCar(ctx, car, nowMs);
+  drawScorePopups(ctx, race.scorePopups, nowMs);
   drawTunnel(ctx);
   ctx.restore();
+
+  // Rain: diagonal streaks across the whole frame.
+  if (race.weather === 'RAIN') {
+    ctx.strokeStyle = 'rgba(148,197,255,0.28)';
+    ctx.lineWidth = 1.5;
+    for (let i = 0; i < 60; i++) {
+      const rx = ((i * 173 + nowMs * 0.9) % (w + 80)) - 40;
+      const ry = (i * 97) % h;
+      ctx.beginPath();
+      ctx.moveTo(rx, ry);
+      ctx.lineTo(rx - 14, ry + 26);
+      ctx.stroke();
+    }
+  }
 
   // Speed lines at high speed.
   if (p.speed > 480 && race.phase === 'racing') {
